@@ -1,0 +1,113 @@
+# An example dashboard for a robot vacuum and its weekly plan (robot_vacuum.yaml, beside this file, and
+# docs/examples.md, "A robot vacuum's weekly plan"). Put your robot's names in place of the
+# robot_vacuum ones, the same as in the package, and delete a tile you have no entity for.
+#
+# To use it: Settings → Dashboards → Add dashboard → New dashboard from scratch; open it, then
+# ⋮ → Edit → ⋮ → Raw configuration editor, and paste this file.
+title: Robot vacuum
+views:
+  - title: Cleaning
+    path: cleaning
+    icon: mdi:robot-vacuum
+    type: sections
+    max_columns: 3
+    sections:
+      - type: grid
+        cards:
+          - type: heading
+            heading: Robot
+            icon: mdi:robot-vacuum
+            heading_style: title
+          - type: tile
+            entity: vacuum.robot_vacuum
+            name: Robot
+            grid_options:
+              columns: full
+            features:
+              - type: vacuum-commands
+                commands: [start_pause, stop, return_home, locate]
+            features_position: bottom
+          # The battery from the package: its icon has a plug while it charges.
+          - type: tile
+            entity: sensor.robot_battery
+            name: Battery
+            state_content: [state, power]
+            grid_options:
+              columns: 6
+          - type: tile
+            entity: vacuum.robot_vacuum
+            name: Last cleaned
+            icon: mdi:history
+            state_content: last_changed
+            grid_options:
+              columns: 6
+            visibility:
+              - condition: state
+                entity: vacuum.robot_vacuum
+                state: docked
+
+      # Each day Off, Vacuum or Vacuum and mop, picked with the day's buttons.
+      - type: grid
+        cards:
+          - type: heading
+            heading: Plan
+            icon: mdi:calendar-week
+            heading_style: title
+          - type: tile
+            entity: sensor.robot_next_clean
+            name: Next clean
+            grid_options:
+              columns: full
+          - type: tile
+            entity: input_datetime.vacuum_clean_at
+            name: Clean at, or earlier once nobody is home
+            grid_options:
+              columns: full
+          - &plan_day
+            type: tile
+            entity: input_select.vacuum_plan_monday
+            name: Mon
+            icon: mdi:calendar-blank
+            hide_state: true
+            grid_options:
+              columns: full
+            features:
+              - type: select-options
+                style: buttons
+            features_position: bottom
+          - <<: *plan_day
+            entity: input_select.vacuum_plan_tuesday
+            name: Tue
+          - <<: *plan_day
+            entity: input_select.vacuum_plan_wednesday
+            name: Wed
+          - <<: *plan_day
+            entity: input_select.vacuum_plan_thursday
+            name: Thu
+          - <<: *plan_day
+            entity: input_select.vacuum_plan_friday
+            name: Fri
+          - <<: *plan_day
+            entity: input_select.vacuum_plan_saturday
+            name: Sat
+          - <<: *plan_day
+            entity: input_select.vacuum_plan_sunday
+            name: Sun
+
+      # The robot's mode for every clean, the plan's and one started here or in its app. The plan sets it
+      # just before its own run, so this is the mode for the cleans you start.
+      - type: grid
+        cards:
+          - type: heading
+            heading: Settings
+            icon: mdi:tune-variant
+            heading_style: title
+          - type: tile
+            entity: select.robot_vacuum_cleaning_mode
+            name: Mode
+            grid_options:
+              columns: full
+            features:
+              - type: select-options
+                style: buttons
+            features_position: bottom

@@ -1,0 +1,22 @@
+title = "Files"
+icon = "📁"
+group = "Your own things"
+tagline = "Your files in the browser, and a link to share one"
+summary = "Open, upload and download the files in your documents folder from any device, and send a link to a file or a folder to someone on your private network. Uses FileBrowser Quantum."
+recommends = ["backups"]
+env = ["DOCUMENTS_DIR"]
+dirs = ["${APPDATA_DIR}/filebrowser/data", "${APPDATA_DIR}/filebrowser/cache"]
+private_dirs = ["${APPDATA_DIR}/filebrowser"]
+urls = ["https://files.${TS_TAILNET}"]
+signin = "The user is admin and init made its password: ./homeserver env get FILES_ADMIN_PASSWORD prints it."
+
+[generate]
+FILES_ADMIN_PASSWORD = "hex:12"
+
+# What ./homeserver panel shows for this module (docs/cli.md, "The status board").
+[[parts]]
+id = "files"
+group = "System"
+name = "Files"
+containers = ["filebrowser"]
+needs = ["network"]

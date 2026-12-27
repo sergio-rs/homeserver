@@ -1,0 +1,81 @@
+# Backups: Backrest, encrypted restic copies on a second disk (with a database dump hook).
+# Cap container logs (Docker's json-file default grows without limit).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+x-drive: &drive
+  type: bind
+  read_only: true
+  bind:
+    # Fail instead of creating empty folders if the media drive isn't mounted.
+    create_host_path: false
+
+services:
+  backrest:
+    profiles: [backups]
+    image: homeserver-backrest:pg14
+    build:
+      context: ../../services/backrest
+    container_name: backrest
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1g  # worst seen: restic, during a backup
+    memswap_limit: 1g
+    logging: *logging
+    # Recorded as the host in every snapshot.
+    hostname: homeserver
+    restart: unless-stopped
+    environment:
+      BACKREST_DATA: /data
+      BACKREST_CONFIG: /config/config.json
+      XDG_CACHE_HOME: /cache
+      TMPDIR: /tmp
+      TZ: ${TZ}
+      # Immich's database through its socket, in the appdata mounted below: with no network in common,
+      # neither Immich nor its database reaches Backrest.
+      PGHOST: /sources/appdata/immich/postgres-socket
+      PGUSER: immich
+      PGDATABASE: immich
+      PGPASSWORD: ${IMMICH_DB_PASSWORD:-}
+    volumes:
+      - ${APPDATA_DIR}/backrest/data:/data
+      - ${APPDATA_DIR}/backrest/config:/config
+      - ${APPDATA_DIR}/backrest/cache:/cache
+      - ${APPDATA_DIR}/backrest/tmp:/tmp
+      # restic repository and restore target.
+      - ${BACKUP_DIR}/restic:/repos
+      - ${BACKUP_DIR}/restores:/restores
+      # Second repository on the media drive, for what lives only on the NVMe.
+      - type: bind
+        source: ${BACKUP_DRIVE_DIR}/restic
+        target: /repos-drive
+        bind:
+          create_host_path: false
+      # Sources, read-only. Only what's listed here can be backed up.
+      - ${APPDATA_DIR}:/sources/appdata:ro
+      - ${APPDATA_DIR}/immich/database-backups:/database-backups
+      - ../../scripts/immich-dump.sh:/hooks/immich-dump.sh:ro
+      # Consistent copies of the apps' SQLite databases, made before each snapshot of appdata, which
+      # takes them from /sources/appdata/backrest/databases.
+      - ../../scripts/database-copies.sh:/hooks/database-copies.sh:ro
+      - ${APPDATA_DIR}/backrest/databases:/databases
+      # Real-Debrid symlink library: only the links are stored, never the files they point to.
+      - ${LIBRARY_DIR}:/sources/library:ro
+      - ${PICTURES_DIR}:/sources/pictures:ro
+      - <<: *drive
+        source: ${PHOTOS_DIR}
+        target: /sources/drive/photos
+      - <<: *drive
+        source: ${DOCUMENTS_DIR}
+        target: /sources/drive/documents
+    networks: [backups]
+    labels:
+      tsdproxy.enable: "true"
+      tsdproxy.name: backup
+      tsdproxy.port.1: 443/https:9898/http
+
+networks:
+  # Backrest and the uptime checks alone (compose.yaml).
+  backups:

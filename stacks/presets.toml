@@ -1,0 +1,47 @@
+# Starting points for ./homeserver init (docs/cli.md#presets), the first one under the cursor. A preset
+# goes straight on, → opens the checklist with its modules ticked, "custom" opens it empty. Only
+# everything has Backups, which need a second disk; for the others init asks "Do you have a second disk
+# for backups?" and Yes adds backups. `init --preset <name>` takes one as is.
+
+[[preset]]
+name = "all-in-one"
+icon = "🏡"
+title = "All in one"
+tagline = "What most homes need, and a ping if something breaks"
+recommended = true
+modules = ["media", "vault", "finance", "tasks", "documents", "ops"]
+
+[[preset]]
+name = "jellyfin"
+icon = "🎬"
+title = "Films & series"
+tagline = "Watch your own films and series anywhere"
+modules = ["media"]
+
+[[preset]]
+name = "passwords"
+icon = "🔑"
+title = "Passwords"
+tagline = "All your passwords, safe on your own server"
+modules = ["vault"]
+
+[[preset]]
+name = "money"
+icon = "💸"
+title = "Money"
+tagline = "See where your money goes, every account in one place"
+modules = ["finance"]
+
+[[preset]]
+name = "everything"
+icon = "🌟"
+title = "Everything"
+tagline = "Every app, the whole server (needs a second disk)"
+modules = ["all"]
+
+[[preset]]
+name = "custom"
+icon = "🧩"
+title = "Pick my own"
+tagline = "Choose each thing yourself"
+modules = []

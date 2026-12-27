@@ -1,0 +1,110 @@
+# Immich v3.2.4 release stack, adapted for private Tailscale access.
+
+# Cap container logs (Docker's json-file default grows without limit).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+# Off by default (~1.1 GB of RAM): COMPOSE_PROFILES=photos in .env turns it
+# back on. The photos themselves are files in PHOTOS_DIR and stay there, backed up by Backrest either way.
+services:
+  immich-server:
+    profiles: [photos]  # off unless COMPOSE_PROFILES has photos (.env)
+    image: ghcr.io/immich-app/immich-server:v4.0.1@sha256:f77527b0defb6cb2a031913d654664096258383d80888cae77c15661b9593907
+    container_name: immich-server
+    security_opt: [no-new-privileges:true]
+    mem_limit: 2g  # worst seen: 1240 MB
+    memswap_limit: 2g
+    logging: *logging
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ}
+      DB_HOSTNAME: immich-postgres
+      DB_USERNAME: immich
+      DB_DATABASE_NAME: immich
+      DB_PASSWORD: ${IMMICH_DB_PASSWORD}
+      REDIS_HOSTNAME: immich-redis
+      IMMICH_MACHINE_LEARNING_URL: http://immich-machine-learning:3003
+    # The iGPU for video transcoding, as in Jellyfin: the host's /dev/dri as-is, limited to DRM
+    # devices. It runs as root, so it needs no render group. photos-init turns the setting on.
+    device_cgroup_rules:
+      - c 226:* rmw
+    volumes:
+      - /dev/dri:/dev/dri
+      - ${IMMICH_UPLOAD_DIR:-${APPDATA_DIR}/immich/upload}:/data
+      # What Immich can download again, kept across restarts (v4 asks for it mounted).
+      - ${APPDATA_DIR}/immich/cache:/cache
+      - type: bind
+        source: ${PHOTOS_DIR}
+        target: /external/photos
+        read_only: true
+        bind:
+          create_host_path: false
+    depends_on:
+      immich-postgres:
+        condition: service_healthy
+      immich-redis:
+        condition: service_healthy
+    networks: [photos, immich]
+    labels:
+      tsdproxy.enable: "true"
+      tsdproxy.name: photos
+      tsdproxy.port.1: 443/https:2283/http
+
+  immich-machine-learning:
+    profiles: [photos]  # off unless COMPOSE_PROFILES has photos (.env)
+    image: ghcr.io/immich-app/immich-machine-learning:v4.0.1@sha256:0d8d2f2fcb6da353f4b1ed033300f96748b4a22153bea0d7c47f95053637ccc5
+    container_name: immich-machine-learning
+    security_opt: [no-new-privileges:true]
+    mem_limit: 2g  # worst seen: loads its models while indexing
+    memswap_limit: 2g
+    logging: *logging
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ}
+    volumes:
+      - ${APPDATA_DIR}/immich/model-cache:/cache
+    networks: [immich]
+
+  immich-redis:
+    profiles: [photos]  # off unless COMPOSE_PROFILES has photos (.env)
+    image: valkey/valkey:9@sha256:3add1a336a920ea54770a001ab6feb3da5fceea96a40373a3a2cd469b815f0b7
+    container_name: immich-redis
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    memswap_limit: 512m
+    logging: *logging
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+    networks: [immich]
+
+  immich-postgres:
+    profiles: [photos]  # off unless COMPOSE_PROFILES has photos (.env)
+    image: ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0@sha256:bcf63357191b76a916ae5eb93464d65c07511da41e3bf7a8416db519b40b1c23
+    container_name: immich-postgres
+    # The first start imports the place names over many connections at once: 926 MB on 20 threads.
+    # At 768m the kernel killed it over and over, and Immich never started.
+    mem_limit: 1536m
+    memswap_limit: 1536m
+    logging: *logging
+    restart: unless-stopped
+    security_opt: [no-new-privileges:true]
+    environment:
+      POSTGRES_USER: immich
+      POSTGRES_DB: immich
+      POSTGRES_PASSWORD: ${IMMICH_DB_PASSWORD}
+      POSTGRES_INITDB_ARGS: --data-checksums
+    volumes:
+      - ${APPDATA_DIR}/immich/postgres:/var/lib/postgresql/data
+      # Its socket, which Backrest dumps the database through (stacks/backups).
+      - ${APPDATA_DIR}/immich/postgres-socket:/var/run/postgresql
+    shm_size: 128mb
+    networks: [immich]
+
+networks:
+  # Immich's page and the uptime checks alone (compose.yaml).
+  photos:
+  immich:

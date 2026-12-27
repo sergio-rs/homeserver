@@ -1,0 +1,45 @@
+name: Something doesn't work
+description: A bug in the installer, the updater, a script, an adapter or a Compose file.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A security problem doesn't go here: report it privately, as SECURITY.md says.
+        A problem inside an app (Jellyfin, Vaultwarden, Immich...) belongs to that app's project.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: The command you ran and what it printed. Remove your tailnet name and any key first.
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: What doctor says
+      description: The output of `./homeserver --json doctor`. It lists no secret, but it does show your folders.
+      render: json
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: What `./homeserver --version` prints in the repo's folder, such as v1.0.1.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: The distribution and its version, and what `docker version --format '{{.Server.Version}}'` and `docker compose version --short` print.
+      placeholder: Debian 13, Docker 29.1, Compose 2.40
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: For a container that doesn't start, the end of `docker compose logs --tail 50 SERVICE`.
+      render: text

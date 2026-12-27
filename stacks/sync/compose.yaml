@@ -1,0 +1,54 @@
+# Syncthing (folder sync between devices), https://sync.<tailnet> for its page, tailnet only. The
+# phone's 2FA app backups (an encrypted vault) land here, in appdata, so Backrest keeps them with the
+# rest. docs/runbook.md, "File sync".
+
+# Cap container logs (Docker's json-file default grows without limit).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+services:
+  syncthing:
+    profiles: [sync]
+    image: syncthing/syncthing:2.2.0@sha256:49a99e4b6c1304ecd7b726a0fc04c6481a51aa47b5b1cecfb7b595f2ef4f9078
+    container_name: syncthing
+    security_opt: [no-new-privileges:true]
+    hostname: homeserver
+    mem_limit: 256m
+    memswap_limit: 256m
+    logging: *logging
+    restart: unless-stopped
+    environment:
+      PUID: ${PUID}
+      PGID: ${PGID}
+      TZ: ${TZ}
+      # No "Default Folder" on first start. Public discovery, relays and NAT traversal are turned
+      # off by make sync-init: devices reach it at tcp://<this host>.<tailnet>:22000 over the tailnet.
+      STNODEFAULTFOLDER: "true"
+    volumes:
+      # The whole folder, not config/ and data/ apart: a deploy's `compose up` creates a missing
+      # mount as root, and the image's entrypoint hands only /var/syncthing itself to PUID. Its
+      # config/ and data/ it then makes itself.
+      - ${APPDATA_DIR}/syncthing:/var/syncthing
+    ports:
+      # The sync protocol. Only paired devices (by device ID) are let in.
+      - 22000:22000/tcp
+      # Its page, for TSDProxy only: with a published port it dials 127.0.0.1:<port> on the host
+      # instead of the container's own address, so the page must be there too (localhost only).
+      - 127.0.0.1:8384:8384/tcp
+    networks: [proxy]
+    labels:
+      tsdproxy.enable: "true"
+      tsdproxy.name: sync
+      tsdproxy.port.1: 443/https:8384/http
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8384/rest/noauth/health"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+
+networks:
+  proxy:
+    external: true

@@ -1,0 +1,78 @@
+# Module manifest, read by ./homeserver (docs/cli.md#module-manifests).
+title = "Home dashboard"
+icon = "🏠"
+tagline = "Private, secure access from your devices"
+summary = "A home page with all your apps, each at its own private address that only your devices can open. Uses Tailscale and Homepage."
+always = true
+env = ["TZ", "PUID", "PGID", "APPDATA_DIR", "TS_TAILNET"]
+dirs = ["${APPDATA_DIR}/tsdproxy/data"]
+# The apps' databases and keys: Docker mounts each app's own folder, so no container passes through this one.
+private_dirs = ["${APPDATA_DIR}"]
+urls = ["https://home.${TS_TAILNET}"]
+
+[[paths]]
+path = "${APPDATA_DIR}/tsdproxy/authkey"
+type = "file"
+hint = "a reusable Tailscale auth key (docs/runbook.md, 'Before you install')"
+
+# What only the person installing knows. ./homeserver init asks for these in plain words, and
+# doctor names them the same way.
+[[ask]]
+key = "TS_TAILNET"
+label = "Your Tailscale network name"
+help = "Each app gets a private address on your Tailscale network, such as vault.<this name>. A Tailscale account is free."
+link = "https://login.tailscale.com/admin/dns"
+steps = ["Sign in, or make the free account", "Copy the name under 'Tailnet DNS name'", "On the same page, turn on MagicDNS and HTTPS Certificates"]
+later = "Leave this empty: the apps start without an address (./homeserver up --force) until you add it."
+example = "tail1234.ts.net"
+pattern = '^[a-z0-9-]+\.ts\.net$'
+
+[[ask]]
+file = "${APPDATA_DIR}/tsdproxy/authkey"
+name = "TS_AUTHKEY"
+label = "A Tailscale key, so your apps can join your network"
+help = "Each app joins your network with this key, so there is nothing to install or sign in to on the server. It comes with the free account."
+link = "https://login.tailscale.com/admin/settings/keys"
+steps = ["Select 'Generate auth key' and turn on 'Reusable'", "Optional: a tag, so the apps never have to sign in again (docs/runbook.md, 'Before you install')", "Select 'Generate key' and copy it: it is shown only once"]
+later = "Leave this empty: the apps start without an address (./homeserver up --force) until you add it."
+example = "tskey-auth-..."
+pattern = '^tskey-'
+secret = true
+restart = ["tsdproxy"]
+
+[[ask]]
+key = "AUTO_UPDATE"
+label = "Automatic updates"
+help = "Whether the server installs new versions by itself, and undoes one that doesn't work. Until you choose, it updates only when you run ./homeserver update."
+optional = true
+level = "warn"
+options = [
+    { value = "yes", name = "Yes (recommended)", help = "New versions install themselves; a bad one is undone" },
+    { value = "no", name = "No", help = "Only when I run ./homeserver update" },
+]
+
+[[phone]]
+name = "Tailscale"
+package = "com.tailscale.ipn"
+then = "open it and sign in with the same account as this server, so the phone can reach your apps."
+
+# What ./homeserver panel shows for this module (docs/cli.md, "The status board").
+[[parts]]
+id = "network"
+group = "System"
+name = "Private network"
+containers = ["tsdproxy", "monitoring-docker-proxy"]
+key = "${APPDATA_DIR}/tsdproxy/authkey"
+needs = ["tailscale"]
+
+[[parts]]
+id = "home-page"
+group = "System"
+name = "Home page"
+containers = ["homepage"]
+needs = ["network"]
+
+[[providers]]
+id = "tailscale"
+name = "Tailscale"
+check = "https://controlplane.tailscale.com/"

@@ -1,0 +1,24 @@
+title = "To-do lists"
+icon = "✅"
+group = "Your own things"
+tagline = "Lists and boards for you and your family"
+summary = "Shopping lists, chores and projects, shared and synced to your phone. Uses Vikunja."
+dirs = ["${APPDATA_DIR}/vikunja/db", "${APPDATA_DIR}/vikunja/files"]
+urls = ["https://tasks.${TS_TAILNET}"]
+signin = "Sign-up is closed. Create your user with: docker exec -it vikunja /app/vikunja/vikunja user create -u <name> -e <email> (it asks for the password)."
+
+[generate]
+VIKUNJA_SECRET = "hex:32"
+
+[[phone]]
+name = "Tasks.org"
+package = "org.tasks"
+then = "add a CalDAV account with https://tasks.${TS_TAILNET}/dav/principals/<your user>/ and a token from Settings → CalDAV in your to-do lists."
+
+# What ./homeserver panel shows for this module (docs/cli.md, "The status board").
+[[parts]]
+id = "lists"
+group = "Tasks"
+name = "Lists"
+containers = ["vikunja"]
+needs = ["network"]

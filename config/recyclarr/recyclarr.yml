@@ -1,0 +1,21 @@
+# Recyclarr: syncs TRaSH-Guides quality definitions into Radarr and Sonarr.
+# Quality profiles and the language custom formats are created by scripts/arr-init.py.
+# https://recyclarr.dev/wiki/yaml/config-reference/
+radarr:
+  movies:
+    base_url: http://radarr:7878
+    api_key: !env_var RADARR_API_KEY
+    quality_definition:
+      type: movie
+
+sonarr:
+  series:
+    base_url: http://sonarr:8989
+    api_key: !env_var SONARR_API_KEY
+    quality_definition:
+      type: series
+      # The guide's 50.4 MB/min turned away most Castilian Blu-ray rips and x265 packs (1.4 GB a
+      # 45-minute episode). The same floor as WEB-DL 1080p.
+      qualities:
+        - name: Bluray-1080p
+          min: 15

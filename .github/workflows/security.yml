@@ -1,0 +1,42 @@
+# Known vulnerabilities in the images the server runs, every Saturday before Renovate's pull requests.
+# (Secrets in the history are a step of CI, on every push and pull request.) Nothing here deploys.
+name: Security
+
+on:
+  schedule:
+    - cron: "0 5 * * 6"   # Saturday 05:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  images:
+    # HIGH and CRITICAL findings with a fix, reported in the "Vulnerability scan" issue
+    # (scripts/security-report.py). The images and their versions are in the repo, so the issue
+    # says nothing a scan of them by anyone else wouldn't.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Scan every pinned image (Trivy)
+        run: |
+          mkdir -p reports
+          scan() {
+            docker run --rm -v trivy-cache:/root/.cache -v "$PWD/reports:/out" aquasec/trivy:0.77.0 image \
+              --quiet --image-src remote --severity HIGH,CRITICAL --ignore-unfixed --format json \
+              --output "/out/$(echo "$1" | tr '/:@' '___').json" "$1"
+          }
+          python3 scripts/security-report.py images | while read -r image; do
+            echo "::group::$image"
+            # Once more after a pause: registries rate-limit (lscr.io answers TOOMANYREQUESTS).
+            scan "$image" || { sleep 30; scan "$image"; } || echo "$image" >> reports/failed.txt
+            echo "::endgroup::"
+          done
+      - name: Report in the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/security-report.py issue reports

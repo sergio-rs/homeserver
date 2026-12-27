@@ -1,0 +1,593 @@
+# Automation: requests (Seerr) -> Radarr/Sonarr -> Prowlarr (indexers) -> Decypharr
+# (TorBox, then Real-Debrid). Decypharr mounts both at ${DEBRID_MOUNT} and hands back symlinks, which
+# the *arrs import into ${LIBRARY_DIR}. Both paths are the same inside every container and on
+# the host, so the symlinks resolve everywhere.
+#
+# The *arr UIs have no login of their own (auth method "External"): the tailnet is the boundary.
+
+# Cap container logs (Docker's json-file default grows without limit).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+x-arr: &arr
+  restart: unless-stopped
+  logging: *logging
+  networks:
+    - proxy
+
+x-arr-env: &arr-env
+  PUID: ${PUID}
+  PGID: ${PGID}
+  TZ: ${TZ}
+
+# Debrid mount, read-only; rslave so it shows up whenever Decypharr (re)mounts it.
+x-debrid: &debrid
+  type: bind
+  source: ${DEBRID_MOUNT}
+  target: ${DEBRID_MOUNT}
+  read_only: true
+  bind:
+    propagation: rslave
+    create_host_path: false
+
+# Symlink library + download folder (same filesystem, so imports are instant hardlinks).
+x-library: &library
+  type: bind
+  source: ${LIBRARY_DIR}
+  target: ${LIBRARY_DIR}
+  bind:
+    create_host_path: false
+
+# Folders on the media drive, writable so the *arrs can rename existing files.
+x-drive: &drive
+  type: bind
+  bind:
+    create_host_path: false
+
+services:
+  decypharr:
+    profiles: [automation]
+    <<: *arr
+    image: cy01/blackhole:v2.7.2@sha256:1fb75ea43e4f47b3f8c387178e880d79b1d73c7aab4ba6f7e1f4fa484711e450
+    container_name: decypharr
+    mem_limit: 3g  # with 4 GB the rest didn't fit in 8 GB of RAM: the server froze in swap
+    memswap_limit: 3g
+    environment:
+      <<: *arr-env
+      # Go only collects garbage when its heap has doubled and doesn't know the container's limit:
+      # Sonarr's pack imports pinned it at 3 GB. This makes it collect harder before it gets there.
+      GOMEMLIMIT: 2500MiB
+      # Starting a TorBox stream goes through api.torbox.app (a redirect to its CDN), a Cloudflare
+      # address that some networks can't always reach; debrid-proxy sends only that host through WARP
+      # (directly when WARP fails). The files themselves skip the proxy.
+      HTTPS_PROXY: http://debrid-proxy:1080
+      NO_PROXY: localhost,127.0.0.1,tb-cdn.st,tb-cdn.io,real-debrid.com,rdeb.io
+    depends_on: [debrid-proxy]
+    volumes:
+      - ${APPDATA_DIR}/decypharr:/app
+      - ${APPDATA_DIR}/decypharr-cache:/cache
+      - *library
+      - type: bind
+        source: ${DEBRID_MOUNT}
+        target: ${DEBRID_MOUNT}
+        bind:
+          propagation: rshared
+          create_host_path: false
+    devices:
+      - /dev/fuse:/dev/fuse:rwm
+    cap_add:
+      - SYS_ADMIN
+    # No no-new-privileges here: it mounts as your user with fusermount3, a setuid program.
+    security_opt:
+      - apparmor:unconfined
+    labels:
+      tsdproxy.enable: "true"
+      tsdproxy.name: debrid
+      tsdproxy.port.1: 443/https:8282/http
+
+  prowlarr:
+    profiles: [automation]
+    <<: *arr
+    image: lscr.io/linuxserver/prowlarr:3.2.1@sha256:e89b1e7cabe90c1764742170febaaf01bb8feb2e59c1bbcdb76a3db20fd33c3f
+    container_name: prowlarr
+    security_opt: [no-new-privileges:true]
+    mem_limit: 768m
+    memswap_limit: 768m
+    environment:
+      <<: *arr-env
+      PROWLARR__AUTH__APIKEY: ${PROWLARR_API_KEY}
+      PROWLARR__AUTH__METHOD: External
+      PROWLARR__LOG__ANALYTICSENABLED: "false"
+    volumes:
+      - ${APPDATA_DIR}/prowlarr:/config
+    labels:
+      tsdproxy.enable: "true"
+      tsdproxy.name: prowlarr
+      tsdproxy.port.1: 443/https:9696/http
+    # /ping answers, without the API key, once the app and its database are up. An update
+    # (scripts/deploy.py) waits for it, and rolls back when it never comes.
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9696/ping"]
+      interval: 60s
+      timeout: 10s
+      start_period: 5m
+      retries: 3
+
+  # Torznab adapter for Torrentio (services/torznab-torrentio): adds the year and language tags
+  # the Spanish sources leave out, and flags what Real-Debrid or TorBox already has cached.
+  torznab-torrentio:
+    profiles: [automation]
+    <<: *arr
+    image: python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
+    container_name: torznab-torrentio
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1536m  # worst seen: 1.3 GB
+    memswap_limit: 1536m
+    user: ${PUID}:${PGID}
+    read_only: true
+    command: python /app/app.py
+    environment:
+      PYTHONUNBUFFERED: "1"
+      REAL_DEBRID_API_KEY: ${REAL_DEBRID_API_KEY}
+      TORBOX_API_KEY: ${TORBOX_API_KEY:-}
+      AIOSTREAMS_MANIFEST_URL: ${AIOSTREAMS_MANIFEST_URL:-}
+      SONARR_API_KEY: ${SONARR_API_KEY}
+      # The household's language: "Spanish first" and the Spanish tags only for es.
+      MEDIA_LANGUAGE: ${MEDIA_LANGUAGE:-en}
+      # Titles in that language from TMDB, so releases named in it are matched to the right title by id.
+      SEERR_API_KEY: ${SEERR_API_KEY:-}
+      RECOVERY_STATE_FILE: /state/recovery.json
+      # Torrentio through Cloudflare WARP (the warp service below), for when its Cloudflare address is
+      # unreachable from this network; directly when WARP is down. Empty: always directly.
+      TORRENTIO_PROXY: ${TORRENTIO_PROXY-http://warp:1080}
+      # Which sources it asks, and whose Spain flag to trust (.env.example).
+      TORRENTIO_OPTIONS: ${TORRENTIO_OPTIONS:-}
+      TORRENTIO_SPANISH_SOURCES: ${TORRENTIO_SPANISH_SOURCES:-}
+    volumes:
+      - ../../services/torznab-torrentio:/app:ro
+      - ${APPDATA_DIR}/arr-recovery:/state:ro
+
+  # Cloudflare WARP as an HTTP/SOCKS proxy for the Torrentio adapter and Decypharr's TorBox API calls.
+  # Some networks can't always reach Cloudflare-hosted addresses, Torrentio's and TorBox's API among
+  # them; through WARP they answer. Free, no account; the registration lives in
+  # appdata, and so do the tunnel settings the runbook sets (WireGuard, a fixed endpoint: the default
+  # one lost a third of its packets on such a day). Nothing publishes its port.
+  warp:
+    profiles: [automation]
+    <<: *arr
+    image: caomingjun/warp:2026.9.3927.0-2.12.0@sha256:2b76b41a3d46775f6b641d1d7ed0f3e048b52052874b019b4b7cd94825805e6d
+    container_name: warp
+    # warp-svc takes memory in bursts of TorBox API traffic (the torrent list every 10 minutes, a
+    # restarted Decypharr asking for many links) and gives only some back: ~90 MB at first, 245 MB
+    # after a week, 339 MB after 5 days of heavier use. A 384 MB limit got it killed, and
+    # 512 MB can fill in 2.5 days, so the mount watch restarts it every night at 05:00
+    # (NIGHTLY in scripts/container_watch.py).
+    mem_limit: 512m
+    memswap_limit: 512m
+    cap_add: [NET_ADMIN]
+    sysctls:
+      net.ipv6.conf.all.disable_ipv6: 0
+      net.ipv4.conf.all.src_valid_mark: 1
+    environment:
+      WARP_SLEEP: 2
+      # gost gives up on a connection after 5 s; through a lossy tunnel one took 8 (a 503 for
+      # every request while curl in the same container got through).
+      GOST_ARGS: "-L :1080?timeout=30"
+    volumes:
+      - ${APPDATA_DIR}/warp:/var/lib/cloudflare-warp
+
+  # The exit node `warp` (docs/runbook.md, "Your phone and computers on such a day"): a phone or
+  # computer that picks it in its Tailscale app gets past the same blocks through WARP. A Tailscale
+  # node of its own that joins with TSDProxy's key, so the server's own Tailscale stays as it is. It
+  # lives in WARP's network, which a restart of warp takes away: it has to be restarted after warp
+  # (Compose does that through depends_on, the mount watch after its own restarts), and its health
+  # check fails while that network is gone.
+  warp-exit:
+    profiles: [warp-exit]  # off unless COMPOSE_PROFILES has warp-exit (.env)
+    image: tailscale/tailscale:v1.106.6@sha256:b6f00ab1c0a8423591e587847c58ac21f64c043fc644a161a7f85791dbd94f45
+    container_name: warp-exit
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    memswap_limit: 256m
+    logging: *logging
+    restart: unless-stopped
+    network_mode: service:warp
+    depends_on:
+      warp:
+        condition: service_started
+        restart: true
+    environment:
+      TS_HOSTNAME: warp
+      TS_AUTHKEY: file:/run/secrets/ts_authkey
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_EXTRA_ARGS: --advertise-exit-node
+      TS_ENABLE_HEALTH_CHECK: "true"
+      TS_LOCAL_ADDR_PORT: 127.0.0.1:9002
+    volumes:
+      - ${APPDATA_DIR}/warp-exit:/var/lib/tailscale
+      - ${APPDATA_DIR}/tsdproxy/authkey:/run/secrets/ts_authkey:ro
+    healthcheck:
+      test: ["CMD-SHELL", "ip link show CloudflareWARP >/dev/null 2>&1 && wget -q -O /dev/null http://127.0.0.1:9002/healthz"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+  # Decypharr's HTTPS proxy: api.torbox.app through WARP, directly when WARP fails, everything else
+  # straight out. Decypharr's per-debrid proxy covers only its API calls; the client that opens streams
+  # follows HTTPS_PROXY alone, and an allow-list isn't something HTTPS_PROXY/NO_PROXY can express
+  # (TorBox streams still failed while its API was unreachable, and each failure stuck until Decypharr
+  # restarted). Both point here, so a WARP outage doesn't stop TorBox too.
+  debrid-proxy:
+    profiles: [automation]
+    <<: *arr
+    image: python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
+    container_name: debrid-proxy
+    security_opt: [no-new-privileges:true]
+    mem_limit: 64m
+    memswap_limit: 64m
+    user: ${PUID}:${PGID}
+    read_only: true
+    command: python /app/app.py
+    environment:
+      PYTHONUNBUFFERED: "1"
+      WARP_PROXY: warp:1080
+      WARP_HOSTS: api.torbox.app
+    volumes:
+      - ../../services/debrid-proxy:/app:ro
+
+  # Preserve failed handoffs and retry missing requests without modifying the library.
+  arr-recovery:
+    profiles: [automation]
+    <<: *arr
+    image: python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
+    container_name: arr-recovery
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1536m  # worst seen: 840 MB for a day and a half, 908 MB at its peak
+    memswap_limit: 1536m
+    user: ${PUID}:${PGID}
+    read_only: true
+    command: python /app/app.py
+    environment:
+      PYTHONUNBUFFERED: "1"
+      SONARR_API_KEY: ${SONARR_API_KEY}
+      RADARR_API_KEY: ${RADARR_API_KEY}
+      # The household's language: the Spanish dub and subtitle checks run only for es.
+      MEDIA_LANGUAGE: ${MEDIA_LANGUAGE:-en}
+      ANIME_FILLER: ${ANIME_FILLER:-}
+      # Seerr's requests: a show requested in full gets every Sonarr season (TMDB and TVDB number seasons apart).
+      SEERR_API_KEY: ${SEERR_API_KEY:-}
+      # The weekly Library check lists the anime still without Spanish subtitles.
+      BAZARR_API_KEY: ${BAZARR_API_KEY:-}
+      # Recent episodes without a real title are asked for again every week, and new files get their
+      # subtitles taken out before the first play.
+      JELLYFIN_API_KEY: ${JELLYFIN_API_KEY:-}
+      # The agent's actions (grab, search, requeue, import): refused in read-only mode, the default.
+      AGENT_MODE: ${AGENT_MODE:-read-only}
+      # "Searches exhausted" alerts go to the phone (Problems); with the agent profile on, set
+      # RECOVERY_ALERT_WEBHOOK_URL=http://arr-agent:8080/alert in .env to wake the agent instead.
+      RECOVERY_ALERT_WEBHOOK_URL: ${RECOVERY_ALERT_WEBHOOK_URL:-}
+      # Torrent links are fetched only from Prowlarr and the Torznab adapter; other hosts go here.
+      TORRENT_URL_HOSTS: ${TORRENT_URL_HOSTS:-}
+      # With TorBox set up, a release Real-Debrid answers HTTP 451 for is no longer skipped for good.
+      TORBOX_ENABLED: ${TORBOX_API_KEY:+true}
+      # The debrid watch (debrid.py): subscription ends, from each provider's account.
+      TORBOX_API_KEY: ${TORBOX_API_KEY:-}
+      REAL_DEBRID_API_KEY: ${REAL_DEBRID_API_KEY:-}
+      LIBRARY_DIR: ${LIBRARY_DIR}
+      DEBRID_MOUNT: ${DEBRID_MOUNT}
+      # Maintenance windows and the daily Library message's hour (20 unless set) in local time.
+      TZ: ${TZ}
+      LIBRARY_MESSAGE_HOUR: ${LIBRARY_MESSAGE_HOUR:-}
+      RECOVERY_STATE_FILE: /state/recovery.json
+      NTFY_URL: http://ntfy:8080
+      NTFY_TOPIC: ${NTFY_TOPIC:-homeserver}
+      NTFY_TODO_TOPIC: ${NTFY_TODO_TOPIC:-homeserver-todo}
+      # The phone's other groups (runbook "Phone alerts and monitoring"): the library, and the server log.
+      NTFY_MEDIA_TOPIC: ${NTFY_MEDIA_TOPIC:-homeserver-media}
+      NTFY_LOG_TOPIC: ${NTFY_LOG_TOPIC:-homeserver-log}
+      # The download agent's reports while it's read-only.
+      NTFY_AGENTS_TOPIC: ${NTFY_AGENTS_TOPIC:-homeserver-agents}
+      # Where a tap on a report's suggestion button lands; arr-recovery follows it. Nobody needs to
+      # subscribe to it.
+      NTFY_APPROVE_TOPIC: ${NTFY_APPROVE_TOPIC:-homeserver-approve}
+      # A tap on a message opens the service on the tailnet (https://sonarr.<tailnet>/…).
+      TS_TAILNET: ${TS_TAILNET}
+    volumes:
+      - ../../services/arr-recovery:/app:ro
+      - ${APPDATA_DIR}/arr-recovery:/state
+      # Read-only, for the weekly read check of every file through the debrid mount.
+      - <<: *library
+        read_only: true
+      # The places it writes in there: links to the files of a pack Sonarr dropped, and removing
+      # the links of a pack's extras before Sonarr imports it.
+      - ${LIBRARY_DIR}/downloads/manual:${LIBRARY_DIR}/downloads/manual
+      - ${LIBRARY_DIR}/downloads/sonarr:${LIBRARY_DIR}/downloads/sonarr
+      - *debrid
+    # Also the agent's gateway: its guarded /agent endpoints are the only thing the agent reaches.
+    networks:
+      - proxy
+      - agent
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8282/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Troubleshooting agent (Claude Code or Codex, headless). Runs only when downloads need help; see
+  # docs/runbook.md "The download agent". No API keys and no route to the *arrs or the tailnet:
+  # it reaches arr-recovery's /agent endpoints, and its provider's API through agent-egress.
+  arr-agent:
+    profiles: [agent]  # off unless COMPOSE_PROFILES has agent (.env)
+    image: homeserver-arr-agent:2
+    build:
+      context: ../../services/arr-agent
+    container_name: arr-agent
+    mem_limit: 1g  # worst seen: runs the agent CLI when called
+    memswap_limit: 1g
+    logging: *logging
+    restart: unless-stopped
+    user: ${PUID}:${PGID}
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      TZ: ${TZ}
+      AGENT_PROVIDER: ${AGENT_PROVIDER:-claude}
+      AGENT_MODEL: ${AGENT_MODEL:-}
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      AGENT_REPORT_LANGUAGE: ${AGENT_REPORT_LANGUAGE:-English}
+      # The household's language: the playbook's language policy (Castilian rules only for es).
+      MEDIA_LANGUAGE: ${MEDIA_LANGUAGE:-en}
+      AGENT_MODE: ${AGENT_MODE:-read-only}
+      HTTPS_PROXY: http://agent-egress:8888
+      NO_PROXY: arr-recovery
+    volumes:
+      - ${APPDATA_DIR}/arr-agent:/state
+    networks: [agent]
+    depends_on: [arr-recovery, agent-egress]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health', timeout=5)"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+
+  # HTTPS proxy allowing only the provider's API hosts (services/agent-egress/allow.<provider>).
+  agent-egress:
+    profiles: [agent]  # off unless COMPOSE_PROFILES has agent (.env)
+    image: homeserver-agent-egress:2
+    build:
+      context: ../../services/agent-egress
+    container_name: agent-egress
+    mem_limit: 512m
+    memswap_limit: 512m
+    logging: *logging
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: [/tmp]
+    environment:
+      AGENT_PROVIDER: ${AGENT_PROVIDER:-claude}
+    networks: [agent, egress]
+
+  flaresolverr:
+    profiles: [flaresolverr]
+    <<: *arr
+    image: ghcr.io/flaresolverr/flaresolverr:v3.5.2@sha256:c80ae007ce2ccdcd217a12426e4f039ef763ff90738c808d38810c3e59323767
+    container_name: flaresolverr
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1g  # worst seen: a browser
+    memswap_limit: 1g
+    environment:
+      TZ: ${TZ}
+      LOG_LEVEL: info
+
+  radarr:
+    profiles: [automation]
+    <<: *arr
+    image: lscr.io/linuxserver/radarr:7.1.2@sha256:70ac2568d013c5dbdd19c4d44096aa21bf6bd4f72df1c0acbb5a032074b3ca3d
+    container_name: radarr
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1g
+    memswap_limit: 1g
+    environment:
+      <<: *arr-env
+      RADARR__AUTH__APIKEY: ${RADARR_API_KEY}
+      RADARR__AUTH__METHOD: External
+      RADARR__LOG__ANALYTICSENABLED: "false"
+    volumes:
+      - ${APPDATA_DIR}/radarr:/config
+      - *library
+      - *debrid
+      - <<: *drive
+        source: ${MOVIES_DIR}
+        target: /media/movies
+    labels:
+      tsdproxy.enable: "true"
+      tsdproxy.name: radarr
+      tsdproxy.port.1: 443/https:7878/http
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:7878/ping"]
+      interval: 60s
+      timeout: 10s
+      start_period: 5m
+      retries: 3
+
+  sonarr:
+    profiles: [automation]
+    <<: *arr
+    image: lscr.io/linuxserver/sonarr:4.0.20@sha256:d6bac2bcea29983e4588289bfcea8264639a7f2fce5d2a71af2c4283c15e9293
+    container_name: sonarr
+    security_opt: [no-new-privileges:true]
+    mem_limit: 4g  # worst seen: 3.6 GB in mass searches
+    memswap_limit: 4g
+    environment:
+      <<: *arr-env
+      SONARR__AUTH__APIKEY: ${SONARR_API_KEY}
+      SONARR__AUTH__METHOD: External
+      SONARR__LOG__ANALYTICSENABLED: "false"
+      # .NET's heap limit, in hex (3 GiB). By default it takes 75% of mem_limit and keeps it: one big
+      # anime search left Sonarr at 3 GB until its next restart. 1.75 GiB (0x70000000) on 8 GB
+      # of RAM made big anime season searches fail with OutOfMemoryException; 3 GiB suits 24 GB.
+      DOTNET_GCHeapHardLimit: "C0000000"
+    volumes:
+      - ${APPDATA_DIR}/sonarr:/config
+      - *library
+      - *debrid
+      - <<: *drive
+        source: ${SERIES_DIR}
+        target: /media/series
+      - <<: *drive
+        source: ${ANIME_DIR}
+        target: /media/anime
+    labels:
+      tsdproxy.enable: "true"
+      tsdproxy.name: sonarr
+      tsdproxy.port.1: 443/https:8989/http
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8989/ping"]
+      interval: 60s
+      timeout: 10s
+      start_period: 5m
+      retries: 3
+
+  bazarr:
+    profiles: [subtitles]
+    <<: *arr
+    image: lscr.io/linuxserver/bazarr:1.6.3@sha256:80949d78aac6b9b1fb7a242b480e74b0370a80be966fc14bdd2133ecd93098fa
+    container_name: bazarr
+    security_opt: [no-new-privileges:true]
+    mem_limit: 768m
+    memswap_limit: 768m
+    # feed.animetosho.org no longer resolves (2026-10); the same feed answers on animetosho.org.
+    # Bazarr (up to 1.6.3 betas) still asks the old address, so point it at the new one on start.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        sed -i 's#https://feed.animetosho.org/json#https://animetosho.org/feed/json#'
+        /app/bazarr/bin/custom_libs/subliminal_patch/providers/animetosho.py; exec /init
+    environment:
+      <<: *arr-env
+    volumes:
+      - ${APPDATA_DIR}/bazarr:/config
+      - *library
+      - *debrid
+      - <<: *drive
+        source: ${MOVIES_DIR}
+        target: /media/movies
+      - <<: *drive
+        source: ${SERIES_DIR}
+        target: /media/series
+      - <<: *drive
+        source: ${ANIME_DIR}
+        target: /media/anime
+    labels:
+      tsdproxy.enable: "true"
+      tsdproxy.name: bazarr
+      tsdproxy.port.1: 443/https:6767/http
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:6767/api/system/ping"]
+      interval: 60s
+      timeout: 10s
+      start_period: 5m
+      retries: 3
+
+  seerr:
+    profiles: [automation]
+    <<: *arr
+    image: ghcr.io/seerr-team/seerr:v3.5.2@sha256:aadee014b40e28cf9aa4928bc9d1183a6eb08f8c44d543cddc9efdcb16549be2
+    container_name: seerr
+    security_opt: [no-new-privileges:true]
+    mem_limit: 768m
+    memswap_limit: 768m
+    init: true
+    user: ${PUID}:${PGID}
+    environment:
+      TZ: ${TZ}
+    volumes:
+      - ${APPDATA_DIR}/seerr:/app/config
+    labels:
+      tsdproxy.enable: "true"
+      tsdproxy.name: requests
+      tsdproxy.port.1: 443/https:5055/http
+
+  recyclarr:
+    profiles: [automation]
+    <<: *arr
+    image: ghcr.io/recyclarr/recyclarr:9.2.0@sha256:943f593c32a28ef808a29e376adee475ec3fd17bfa85289285e3c5c18a4a1d9b
+    container_name: recyclarr
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    memswap_limit: 512m
+    user: ${PUID}:${PGID}
+    environment:
+      TZ: ${TZ}
+      # Since v9 the image runs a server that won't start without a key of 32+ characters.
+      RECYCLARR_API_KEY: ${RECYCLARR_API_KEY}
+      RADARR_API_KEY: ${RADARR_API_KEY}
+      SONARR_API_KEY: ${SONARR_API_KEY}
+    volumes:
+      - ${APPDATA_DIR}/recyclarr:/config
+      - ../../config/recyclarr/recyclarr.yml:/config/recyclarr.yml:ro
+      - ../../config/recyclarr/settings.yml:/config/settings.yml:ro
+
+  # eMule (ed2k + Kad), for dubs only fans share there (a fan forum's topics).
+  # scripts/emule-import.py adds the links and hardlinks finished episodes into GALEGO_DIR, so aMule
+  # keeps sharing them from incoming/. Not behind the tailnet: peers need the two P2P ports.
+  # Without them forwarded on the router it gets a LowID, which works, only slower.
+  amule:
+    <<: *arr
+    profiles: [emule]  # off unless COMPOSE_PROFILES has emule (.env)
+    image: ngosang/amule:3.2.0-1@sha256:4b1a4246d57e7994b31c723b8c55474654e328c1b8eb0f9deb7f1843673bd515
+    container_name: amule
+    security_opt: [no-new-privileges:true]
+    # aMule pauses downloads below MinFreeDiskSpace (MB), 500 by default: far too little on the disk
+    # the whole server runs from. 50 GB, set on every start (it only writes amule.conf on shutdown;
+    # the very first start creates the file, so the limit applies from the second).
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        sed -i 's/^CheckDiskspace=.*/CheckDiskspace=1/; s/^MinFreeDiskSpace=.*/MinFreeDiskSpace=51200/'
+        /home/amule/.aMule/amule.conf 2>/dev/null; exec /home/amule/entrypoint.sh
+    # amuled itself is ~100 MB; the rest is page cache of the files it shares.
+    mem_limit: 512m
+    memswap_limit: 512m
+    environment:
+      <<: *arr-env
+      # Empty: a random one, printed in the log on the first start.
+      WEBUI_PWD: ${AMULE_WEBUI_PASSWORD:-}
+      MOD_AUTO_RESTART_ENABLED: "false"
+    volumes:
+      - ${APPDATA_DIR}/amule:/home/amule/.aMule
+      # Same filesystem as GALEGO_DIR, for the hardlinks; outside every backup plan.
+      - ${EMULE_DIR:-/srv/media/emule}/incoming:/incoming
+      - ${EMULE_DIR:-/srv/media/emule}/temp:/temp
+    ports:
+      - 4662:4662/tcp
+      - 4672:4672/udp
+    # Its own network: peers on the internet connect to it, so it shares none with the apps that
+    # have no login. TSDProxy still reaches its page, from the host, by the container's address.
+    networks: [emule]
+    labels:
+      tsdproxy.enable: "true"
+      tsdproxy.name: emule
+      tsdproxy.port.1: 443/https:4711/http
+
+networks:
+  proxy:
+    external: true
+  # aMule only.
+  emule:
+  # No internet and no other services: arr-recovery, arr-agent and agent-egress only.
+  agent:
+    internal: true
+  # agent-egress's way out.
+  egress:

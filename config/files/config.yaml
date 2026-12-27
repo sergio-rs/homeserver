@@ -1,0 +1,25 @@
+# FileBrowser Quantum's settings (stacks/files). Every option, with its default:
+# https://filebrowserquantum.com/en/docs/configuration/configuration-overview/
+server:
+  # It would ask GitHub for new versions; Renovate brings them.
+  disableUpdateCheck: true
+  cacheDir: /home/filebrowser/cache
+  # Thumbnails, at most 1 GB: the least used go first.
+  cacheDirCleanup: true
+  cacheDirMaxSizeMB: 1024
+  sources:
+    - path: /srv
+      name: Files
+      config:
+        defaultEnabled: true
+auth:
+  methods:
+    password:
+      enabled: true
+      minLength: 8
+      signup: false
+frontend:
+  name: Files
+http:
+  port: 8080
+  externalUrl: ${FILES_URL}

@@ -1,0 +1,89 @@
+title = "Movies & series"
+icon = "🎬"
+group = "Films, series and music"
+tagline = "Your own streaming app, for the films you have"
+summary = "Watch your films and series on the TV, phone or browser, with posters, subtitles and where you left off. Uses Jellyfin."
+env = ["MOVIES_DIR", "SERIES_DIR", "ANIME_DIR", "QSV_DEVICE", "RENDER_GID"]
+urls = ["https://jellyfin.${TS_TAILNET}"]
+signin = "The user and password that setup made are JELLYFIN_USER and JELLYFIN_PASSWORD in .env: ./homeserver env get JELLYFIN_PASSWORD prints one."
+
+# The codes of scripts/language.py, each under the name init shows. Spain's Spanish and Portugal's
+# Portuguese say so here: their own names ("Español", "Português") are what Bazarr's profiles carry.
+[[ask]]
+key = "MEDIA_LANGUAGE"
+label = "The language you watch in"
+help = "Audio, subtitles and film info come in it. Until you choose, it's English."
+optional = true
+options = [
+    { value = "en", name = "English" },
+    { value = "es", name = "Español (España)" },
+    { value = "es-419", name = "Español (Latinoamérica)" },
+    { value = "fr", name = "Français" },
+    { value = "de", name = "Deutsch" },
+    { value = "it", name = "Italiano" },
+    { value = "pt", name = "Português (Portugal)" },
+    { value = "pt-BR", name = "Português (Brasil)" },
+    { value = "nl", name = "Nederlands" },
+    { value = "pl", name = "Polski" },
+    { value = "sv", name = "Svenska" },
+    { value = "da", name = "Dansk" },
+    { value = "no", name = "Norsk" },
+    { value = "fi", name = "Suomi" },
+    { value = "ru", name = "Русский" },
+    { value = "uk", name = "Українська" },
+    { value = "cs", name = "Čeština" },
+    { value = "hu", name = "Magyar" },
+    { value = "ro", name = "Română" },
+    { value = "el", name = "Ελληνικά" },
+    { value = "tr", name = "Türkçe" },
+    { value = "ar", name = "العربية" },
+    { value = "he", name = "עברית" },
+    { value = "hi", name = "हिन्दी" },
+    { value = "ja", name = "日本語" },
+    { value = "ko", name = "한국어" },
+    { value = "zh", name = "中文" },
+]
+
+[[ask]]
+key = "MEDIA_COUNTRY"
+label = "Your country"
+help = "Two letters, such as GB, AT, CA or AR: ratings, release dates and what's popular follow it. Leave it empty to use your language's own country (English: US, Deutsch: DE)."
+example = "GB"
+pattern = "^[A-Za-z]{2}$"
+optional = true
+
+[[ask]]
+key = "MEDIA_AUDIO"
+label = "Dubbed or original audio"
+help = "What to prefer when both exist. Until you choose, it's dubbed."
+optional = true
+options = [
+    { value = "dubbed", name = "Dubbed", help = "In my language when there is a dub, the original otherwise" },
+    { value = "original", name = "Original", help = "The original audio, with subtitles in my language" },
+]
+
+[[setup]]
+when = "configure"
+run = "make media-init"
+does = "Set up Jellyfin: your account, your libraries, playback"
+
+[[setup]]
+when = "configure"
+run = "make jellyfin-skip-intro"
+does = "Add Skip Intro and Skip Credits buttons"
+optional = true
+
+[[phone]]
+name = "Jellyfin"
+package = "org.jellyfin.mobile"
+# Other Jellyfin players: with one of them on the phone, the official app isn't missing.
+also = ["com.fredrikburmester.streamyfin", "dev.jdtech.jellyfin"]
+then = "open it and connect to the server at https://jellyfin.${TS_TAILNET}"
+
+# What ./homeserver panel shows for this module (docs/cli.md, "The status board").
+[[parts]]
+id = "player"
+group = "Media"
+name = "Player"
+containers = ["jellyfin"]
+needs = ["library", "network"]

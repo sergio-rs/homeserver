@@ -1,0 +1,38 @@
+title = "Money"
+icon = "💸"
+group = "Your own things"
+tagline = "See where your money goes"
+summary = "Accounts, budgets and spending in one place, with your bank linked so it updates by itself. Uses Sure."
+dirs = ["${APPDATA_DIR}/sure/config", "${APPDATA_DIR}/sure/statements/inbox"]
+urls = ["https://finance.${TS_TAILNET}", "https://finance-import.${TS_TAILNET}"]
+signin = "Create your account on its first page."
+
+# Sure's own secrets file, mode 600. Without these keys its database can't be read: back it up.
+[generate."${APPDATA_DIR}/sure/config/.env"]
+SECRET_KEY_BASE = "hex:64"
+POSTGRES_PASSWORD = "hex:24"
+# With these three, Sure encrypts what it keeps in its database about you and your banks (the bank
+# connections' tokens, sign-in details); without them it keeps that as plain text. They are made
+# only while the database is empty and no backup of it waits to be restored: rows written without
+# them can't be read with them, so on an install that has data, turning encryption on is a migration, and doctor says how.
+ACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY = { format = "hex:32", before = ["${APPDATA_DIR}/sure/postgres", "${APPDATA_DIR}/sure/backups"], tip = "Money keeps your bank connections and sign-in details unencrypted in its database: it has data from before init made its encryption keys, and stays as it is", fix = "nothing has to be done. To encrypt what is there, Sure has a migration (back up first: docker exec sure-backup bin/sure-backup create): put ACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY, ACTIVE_RECORD_ENCRYPTION_DETERMINISTIC_KEY and ACTIVE_RECORD_ENCRYPTION_KEY_DERIVATION_SALT (openssl rand -hex 32 each) in APPDATA_DIR/sure/config/.env, set ACTIVE_RECORD_ENCRYPTION_SUPPORT_UNENCRYPTED_DATA to \"true\" for sure-web and sure-worker in compose.override.yaml, ./homeserver up, then docker exec sure-web bin/rails 'security:backfill_encryption[100,false]'" }
+ACTIVE_RECORD_ENCRYPTION_DETERMINISTIC_KEY = { format = "hex:32", before = ["${APPDATA_DIR}/sure/postgres", "${APPDATA_DIR}/sure/backups"] }
+ACTIVE_RECORD_ENCRYPTION_KEY_DERIVATION_SALT = { format = "hex:32", before = ["${APPDATA_DIR}/sure/postgres", "${APPDATA_DIR}/sure/backups"] }
+
+# What Sure's PostgreSQL gets instead of the whole file above.
+[generate."${APPDATA_DIR}/sure/config/postgres.env"]
+POSTGRES_PASSWORD = { copy = "${APPDATA_DIR}/sure/config/.env" }
+
+# What ./homeserver panel shows for this module (docs/cli.md, "The status board").
+[[parts]]
+id = "money"
+group = "Money"
+name = "Finances"
+containers = ["sure-web", "sure-worker", "sure-postgres", "sure-redis", "sure-backup", "sure-schedule", "sure-statements"]
+needs = ["bank", "network"]
+
+# The service Sure reads the bank accounts through.
+[[providers]]
+id = "bank"
+name = "Enable Banking"
+check = "https://api.enablebanking.com/"

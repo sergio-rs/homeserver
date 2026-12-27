@@ -1,0 +1,14 @@
+# Module manifest, read by ./homeserver (docs/cli.md#module-manifests).
+title = "Shared AI memory"
+icon = "🧠"
+group = "Your own things"
+tagline = "Your AI assistants remember you on every device"
+summary = "Claude Code, Codex and OpenCode on your computers and on this server share one memory and one set of instructions, kept here and synced to each computer, so it remembers you wherever you talk to it. Ideas and things for later go to your to-do lists. Uses Syncthing and Vikunja."
+requires = ["sync"]
+recommends = ["tasks"]
+dirs = ["${APPDATA_DIR}/syncthing/data/agents/memory", "${APPDATA_DIR}/syncthing/data/agents/rules"]
+
+[[setup]]
+when = "configure"
+run = "make agents-share"
+does = "Share the assistants' memory folder through File sync"

@@ -1,0 +1,162 @@
+# Checks every push and pull request (Renovate's too) before anything reaches the server.
+# Nothing here deploys, and nothing needs the server's .env: compose is checked against .env.example.
+#
+# One job of checks, not one per check: GitHub bills each job by the minute, rounded up, so six
+# short jobs cost eight minutes where one costs two or three. What a change can't affect is
+# skipped: an image is built only when its folder changed, the Renovate config only checked when
+# it did, since the last commit every check passed on (everything runs on a manual run, or when
+# that can't be told).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to a pull request (Renovate rebasing it) cancels its stale run; runs on main never are.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  checks:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0   # the history, for gitleaks and for what changed
+      - name: What changed
+        # A pull request: since its base. A push to main: since `deployable`, the last commit every
+        # check passed on, not the previous push, which may have failed or been cancelled.
+        id: changed
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          base=""
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            base="$PR_BASE"
+          elif [ "$GITHUB_EVENT_NAME" = push ] && git fetch -q origin deployable 2>/dev/null; then
+            base="$(git rev-parse FETCH_HEAD)"
+          fi
+          if [ -n "$base" ] && git merge-base --is-ancestor "$base" HEAD 2>/dev/null; then
+            git diff --no-renames --name-only "$base" HEAD > "$RUNNER_TEMP/changed"
+          else
+            echo "everything" > "$RUNNER_TEMP/changed"   # a manual run, or nothing to count from
+          fi
+          cat "$RUNNER_TEMP/changed"
+          touched() { grep -qx everything "$RUNNER_TEMP/changed" || grep -q "^$1" "$RUNNER_TEMP/changed"; }
+          # The images built on the server: a broken Dockerfile shows up here, not at the next `make up`.
+          images=""
+          for service in arr-agent agent-egress backrest; do
+            touched "services/$service/" && images="$images $service"
+          done
+          echo "images=$images" >> "$GITHUB_OUTPUT"
+          touched renovate.json && echo "renovate=true" >> "$GITHUB_OUTPUT" || true
+      - name: Branch name says the kind of change
+        # feat/, fix/, chore/… (Renovate's own renovate/): a pull request from any other branch fails here.
+        if: github.event_name == 'pull_request'
+        env:
+          BRANCH: ${{ github.head_ref }}
+        run: |
+          [[ $BRANCH =~ ^(feat|fix|chore|docs|refactor|perf|test|ci|build|revert|renovate)/ ]] ||
+            { echo "::error::Branch $BRANCH: name it <kind>/<topic>, as feat/<topic>, fix/<topic> or chore/<topic>."; exit 1; }
+      - name: No secrets in the history (gitleaks)
+        # A key pasted into a script or a doc. A false positive goes in .gitleaksignore (its
+        # fingerprint is in this step's log).
+        run: docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.30.1 git /repo --redact --no-banner --verbose
+      - name: Workflows (actionlint)
+        # A YAML mistake in a workflow that runs only on a schedule or a tag shows up nowhere else.
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -no-color
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.13"   # the services' image (python:3.13-alpine)
+      - name: Unit tests, here and in the files a person clones
+        # A clone without the paths in .public-exclude (scripts/public-export.py export: this commit
+        # minus those) must pass on its own: a test that needs a left-out file would fail on every
+        # fresh clone. The copy is a git repo with one commit, which some tests count on. Both runs
+        # at once, one per core: one after the other they were two thirds of the job. The shell makes a background command
+        # ignore Ctrl-C, which a test of the panel sends it: `trap - INT` gives it back.
+        run: |
+          scripts/public-export.py export "$RUNNER_TEMP/mirror"
+          git -C "$RUNNER_TEMP/mirror" init -q
+          git -C "$RUNNER_TEMP/mirror" add -A
+          git -C "$RUNNER_TEMP/mirror" -c user.name=ci -c user.email=ci@invalid commit -qm mirror
+          (trap - INT; cd "$RUNNER_TEMP/mirror" && python -m unittest discover -s tests) > "$RUNNER_TEMP/mirror.log" 2>&1 &
+          here=0 mirror=0
+          python -m unittest discover -s tests || here=$?
+          [ ! -d local/tests ] || python -m unittest discover -s local/tests || here=$?
+          wait $! || mirror=$?
+          echo "::group::In the files a person clones (exit $mirror)"
+          cat "$RUNNER_TEMP/mirror.log"
+          echo "::endgroup::"
+          [ "$here" = 0 ] || echo "::error::The unit tests failed (above)."
+          [ "$mirror" = 0 ] || echo "::error::The unit tests failed in the files a person clones (the group above)."
+          [ "$here" = 0 ] && [ "$mirror" = 0 ]
+      - name: Nothing private in this commit's public files, or in the pull request's title
+        # What make public-check says on the owner's computer, here before the merge: the title becomes
+        # the commit's subject, which the release notes carry. The patterns are a secret of the repo
+        # (scripts/public-export.py says how to set it): a pull request from a fork doesn't get it, and
+        # the step then only warns.
+        env:
+          PRIVATE_PATTERNS: ${{ secrets.PRIVATE_PATTERNS }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          if [ -z "$PRIVATE_PATTERNS" ]; then
+            echo "::warning::No PRIVATE_PATTERNS secret, so nothing checked this commit for private details."
+            exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/config/homeserver"
+          printf '%s\n' "$PRIVATE_PATTERNS" > "$RUNNER_TEMP/config/homeserver/private-patterns"
+          XDG_CONFIG_HOME="$RUNNER_TEMP/config" scripts/public-export.py check HEAD --notes "$PR_TITLE"
+      - name: Compose files resolve
+        run: docker compose --env-file .env.example --profile '*' config -q
+      - name: Installer, every preset (scripts/cli-demo.sh, fake docker and make)
+        run: |
+          for preset in $(./homeserver --json modules | python -c 'import json, sys; print(*(p["name"] for p in json.load(sys.stdin)["presets"]))'); do
+            echo "::group::$preset"
+            DEMO_PRESET=$preset scripts/cli-demo.sh </dev/null
+            echo "::endgroup::"
+          done
+      - name: Shell scripts
+        # local/ is one server's own, absent from the public repo.
+        run: shopt -s nullglob && shellcheck -S warning scripts/*.sh local/*.sh local/scripts/*.sh
+      - name: Renovate config
+        if: steps.changed.outputs.renovate == 'true'
+        run: npx --yes --package renovate@41 -- renovate-config-validator renovate.json
+      - name: Images${{ steps.changed.outputs.images }}
+        if: steps.changed.outputs.images != ''
+        run: |
+          for service in ${{ steps.changed.outputs.images }}; do
+            echo "::group::$service"
+            docker build "services/$service"
+            echo "::endgroup::"
+          done
+
+  deployable:
+    # Every check passed on main: point the `deployable` branch here. The server deploys that
+    # branch (scripts/deploy.py), so it never runs a commit CI hasn't passed. A job of its own, so
+    # only it holds a token that can push, and only on main: a pull request, a fork's included,
+    # never moves it.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [checks]
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+    concurrency: deployable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - name: Move deployable here
+        run: |
+          # A slower run for an older commit mustn't move it back.
+          if git fetch origin deployable 2>/dev/null && git merge-base --is-ancestor HEAD FETCH_HEAD; then
+            echo "deployable is already at or past this commit"
+          else
+            git push origin HEAD:refs/heads/deployable
+          fi

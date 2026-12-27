@@ -1,0 +1,67 @@
+{
+  "modno": 1,
+  "version": 6,
+  "instance": "homeserver",
+  "repos": [
+    {
+      "id": "local-nvme",
+      "uri": "/repos/local-nvme",
+      "password": "__REPO_PASSWORD__",
+      "autoInitialize": true,
+      "autoUnlock": true,
+      "prunePolicy": {
+        "schedule": { "maxFrequencyDays": 7, "clock": "CLOCK_LAST_RUN_TIME" },
+        "maxUnusedPercent": 10
+      },
+      "checkPolicy": {
+        "schedule": { "maxFrequencyDays": 30, "clock": "CLOCK_LAST_RUN_TIME" },
+        "readDataSubsetPercent": 10
+      }
+    }
+  ],
+  "plans": [
+    {
+      "id": "personal-drive",
+      "repo": "local-nvme",
+      "paths": ["/sources/drive"],
+      "iexcludes": ["Thumbs.db", "desktop.ini", ".DS_Store"],
+      "schedule": { "maxFrequencyHours": 24, "clock": "CLOCK_LAST_RUN_TIME" },
+      "retention": { "policyTimeBucketed": { "daily": 7, "weekly": 4, "monthly": 6 } },
+      "skipIfUnchanged": true
+    },
+    {
+      "id": "appdata",
+      "repo": "local-nvme",
+      "paths": ["/sources/appdata", "/sources/library"],
+      "excludes": [
+        "/sources/appdata/backrest/cache",
+        "/sources/appdata/backrest/tmp",
+        "/sources/appdata/jellyfin/cache",
+        "/sources/appdata/navidrome/cache",
+        "/sources/appdata/filebrowser/cache",
+        "/sources/appdata/decypharr-cache",
+        "/sources/library/downloads",
+        "/sources/appdata/immich/postgres",
+        "/sources/appdata/sure/postgres",
+        "/sources/appdata/sure/redis",
+        "/sources/appdata/vaultwarden/data/db.sqlite3*",
+        "/sources/appdata/vaultwarden/data/icon_cache",
+        "/sources/appdata/vaultwarden/data/tmp",
+        "/sources/appdata/immich/model-cache",
+        "/sources/appdata/immich/database-backups/.immich.*"
+      ],
+      "schedule": { "maxFrequencyHours": 24, "clock": "CLOCK_LAST_RUN_TIME" },
+      "retention": { "policyTimeBucketed": { "daily": 7, "weekly": 4, "monthly": 6 } },
+      "skipIfUnchanged": true,
+      "hooks": [{
+        "conditions": ["CONDITION_SNAPSHOT_START"],
+        "onError": "ON_ERROR_FATAL",
+        "actionCommand": {"command": "/hooks/immich-dump.sh"}
+      }]
+    }
+  ],
+  "auth": {
+    "disabled": false,
+    "users": [{ "name": "__UI_USER__", "passwordBcrypt": "__UI_HASH__" }]
+  }
+}

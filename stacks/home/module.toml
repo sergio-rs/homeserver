@@ -1,0 +1,46 @@
+title = "Home"
+icon = "🏡"
+group = "Your own things"
+tagline = "Your smart home in one private app"
+summary = "Lights, plugs, sensors and appliances together in one app, with automations that run at home. Uses Home Assistant."
+recommends = ["backups"]
+dirs = ["local/homeassistant"]
+private_dirs = ["${APPDATA_DIR}/homeassistant", "${APPDATA_DIR}/homeassistant-media"]
+urls = ["https://ha.${TS_TAILNET}"]
+
+[generate]
+HA_MCP_PROXY_SECRET = "hex:32"
+
+[extras]
+mcp = { icon = "🤖", title = "AI assistant", tagline = "Reads your home's states and history, and can't control anything", summary = "Your AI assistant (Claude Code, Codex or OpenCode) reads your home's states and history, and can't control anything" }
+
+# For the few with a pet feeder in Home Assistant: init never asks, doctor lists it until it is set
+# (never where local/feeder.py reads the feeder instead).
+[[ask]]
+key = "PET_FEEDER_HA_TOKEN"
+label = "Pet feeder alerts"
+help = "Only with a pet feeder in Home Assistant: your phone hears about a missed meal, an empty hopper or a feeder that is offline. It needs a long-lived token of a Home Assistant user, and the feeder's entities in .env (docs/examples.md, \"Pet feeder alerts\")."
+link = "https://ha.${TS_TAILNET}/profile/security"
+steps = ["Under 'Long-lived access tokens', select 'Create token' and copy it"]
+secret = true
+optional = true
+prompt = false
+unless = "local/feeder.py"
+
+[[setup]]
+when = "prepare"
+run = "make home-prepare"
+does = "Let your smart home app open at its private address"
+
+[[phone]]
+name = "Home Assistant"
+package = "io.homeassistant.companion.android.minimal"
+then = "with Tailscale on, enter https://ha.${TS_TAILNET} as the server and sign in with the user you made in the browser."
+
+# What ./homeserver panel shows for this module (docs/cli.md, "The status board").
+[[parts]]
+id = "home-hub"
+group = "Home"
+name = "Home automation"
+containers = ["homeassistant"]
+needs = ["network"]

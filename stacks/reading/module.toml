@@ -1,0 +1,48 @@
+# Module manifest, read by ./homeserver (docs/cli.md#module-manifests).
+title = "Books & manga"
+icon = "📚"
+group = "Films, series and music"
+tagline = "Your books and manga on your phone, Kindle, or Kobo"
+summary = "Read your ebooks and manga on your phone over Tailscale or on a Kindle or Kobo with KOReader at home. Ask for a book or follow a manga, and it lands in the same library. Uses Kavita, Shelfmark and Suwayomi."
+env = ["BOOKS_DIR"]
+urls = ["https://kavita.${TS_TAILNET}", "https://books.${TS_TAILNET}"]
+signin = "Open Kavita over Tailscale and sign in with your Kavita account. The first account you create is its admin. If you set KAVITA_LAN_IP, e-readers can connect at http://${KAVITA_LAN_IP}:5000 at home. Shelfmark (books) and Suwayomi (manga) rely on Tailscale access and have no login of their own."
+
+[extras]
+manga = { icon = "🎴", title = "Manga chapters", tagline = "Follow a manga and download its chapters (Suwayomi)", summary = "Follow a manga and download its chapters (Suwayomi)", default = true, url = "https://manga.${TS_TAILNET}" }
+
+[[ask]]
+key = "KAVITA_LAN_IP"
+label = "This server's address on your home network"
+help = "E-readers can't run Tailscale, so they reach the library at this address, at home only. ip -4 -br addr lists it (192.168.x.y on your Ethernet or Wi-Fi); give it a fixed lease in the router so it doesn't change."
+example = "10.0.0.20"
+later = "Without it, e-readers cannot connect over the home network. Tailscale access still works."
+pattern = '^[0-9]{1,3}(\.[0-9]{1,3}){3}$'
+optional = true
+
+[[setup]]
+when = "configure"
+run = "make manga-init"
+does = "Add your manga sources and show their chapters in Kavita"
+
+[[phone]]
+name = "Mihon"
+package = "app.mihon"
+get = "https://mihon.app/download/"
+then = "for manga: add the Kavita extension, and in its settings paste your OPDS URL from Kavita's account settings, starting with https://kavita.${TS_TAILNET}"
+
+[[phone]]
+name = "KOReader"
+package = "org.koreader.launcher.fdroid"
+also = ["org.koreader.launcher"]
+# It has a file for each processor, and the one F-Droid suggests is x86's, which most phones can't run.
+get = "https://github.com/koreader/koreader/releases"
+then = "for books, from the file named android-arm64: in the file browser open OPDS catalog and add your OPDS URL from Kavita's account settings, starting with https://kavita.${TS_TAILNET}"
+
+# What ./homeserver panel shows for this module (docs/cli.md, "The status board").
+[[parts]]
+id = "reading"
+group = "Media"
+name = "Books & manga"
+containers = ["kavita", "kavita-tailscale", "shelfmark", "manga/suwayomi"]
+needs = ["network"]

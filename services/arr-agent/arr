@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""The agent's only tool: a thin client for arr-recovery's guarded /agent endpoints.
+
+  arr problems
+  arr item radarr --movie ID | arr item sonarr --series ID | --episode ID
+  arr releases radarr --movie ID | sonarr --episode ID | sonarr --series ID --season N
+  arr grab APP GUID INDEXER_ID
+  arr search radarr --movie ID | sonarr --episodes ID[,ID...] | sonarr --series ID --season N
+  arr requeue APP QUEUE_ID
+  arr import APP QUEUE_ID FILES_JSON     # '[{"path": "...", "movieId": 1}]' or episodeIds
+"""
+import argparse
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+BASE = os.environ.get("ARR_GATEWAY", "http://arr-recovery:8282") + "/agent/"
+
+
+def request(path, query=None, body=None):
+    url = BASE + path + ("?" + urllib.parse.urlencode({k: v for k, v in query.items() if v is not None}) if query else "")
+    req = urllib.request.Request(url, data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"Content-Type": "application/json"}, method="POST" if body is not None else "GET")
+    try:
+        with urllib.request.urlopen(req, timeout=240) as response:
+            return 0, json.load(response)
+    except urllib.error.HTTPError as error:
+        payload = json.loads(error.read() or b"{}")
+        error.close()
+        return 1, payload
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="arr", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("problems")
+    for name in ("item", "releases", "search"):
+        p = sub.add_parser(name)
+        p.add_argument("app", choices=["radarr", "sonarr"])
+        p.add_argument("--movie", type=int)
+        p.add_argument("--series", type=int)
+        p.add_argument("--season", type=int)
+        p.add_argument("--episode", type=int)
+        p.add_argument("--episodes")
+    p = sub.add_parser("grab"); p.add_argument("app"); p.add_argument("guid"); p.add_argument("indexer_id", type=int)
+    p = sub.add_parser("requeue"); p.add_argument("app"); p.add_argument("queue_id", type=int)
+    p = sub.add_parser("import"); p.add_argument("app"); p.add_argument("queue_id", type=int); p.add_argument("files")
+    a = parser.parse_args()
+
+    if a.cmd == "problems":
+        code, out = request("problems")
+    elif a.cmd == "item":
+        code, out = request("item", {"app": a.app, "movieId": a.movie, "seriesId": a.series, "episodeId": a.episode})
+    elif a.cmd == "releases":
+        code, out = request("releases", {"app": a.app, "movieId": a.movie, "episodeId": a.episode,
+                                         "seriesId": a.series, "seasonNumber": a.season})
+    elif a.cmd == "search":
+        episodes = [int(e) for e in a.episodes.split(",")] if a.episodes else None
+        code, out = request("search", body={"app": a.app, "movieId": a.movie, "episodeIds": episodes,
+                                            "seriesId": a.series, "seasonNumber": a.season})
+    elif a.cmd == "grab":
+        code, out = request("grab", body={"app": a.app, "guid": a.guid, "indexerId": a.indexer_id})
+    elif a.cmd == "requeue":
+        code, out = request("requeue", body={"app": a.app, "queueId": a.queue_id})
+    else:
+        code, out = request("import", body={"app": a.app, "queueId": a.queue_id, "files": json.loads(a.files)})
+    json.dump(out, sys.stdout, indent=1, ensure_ascii=False)
+    print()
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    main()

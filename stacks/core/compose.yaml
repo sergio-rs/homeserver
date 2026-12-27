@@ -1,0 +1,126 @@
+# Core: Tailscale access (TSDProxy), the read-only Docker API it reads, and the dashboard (Homepage).
+
+# Cap container logs (Docker's json-file default grows without limit).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+services:
+  tsdproxy:
+    image: almeidapaulopt/tsdproxy:2.3.4@sha256:f2285da7d5d792ac348dd2a91f2acf7b92f7e0c8800fc6af3141a557b35ec320
+    container_name: tsdproxy
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1536m  # worst seen: 924 MB
+    memswap_limit: 1536m
+    logging: *logging
+    restart: unless-stopped
+    environment:
+      # Go's garbage collector doesn't know the container limit, so this soft target makes it
+      # collect before the heap reaches it. It must stay well above the live heap, which is about
+      # 26 MiB a tailnet node (780 MiB for 30, most of it buffers Go counts but never touches, so
+      # the container shows less). At 640MiB, below the live heap, Go collected 18 times a second
+      # and burned two cores around the clock. Raise it, and mem_limit, when nodes are added. The
+      # heap still grows by days, so scripts/container_watch.py restarts it every night.
+      GOMEMLIMIT: 1280MiB
+    volumes:
+      # No Docker socket (even ":ro" it is the whole API: control of TSDProxy would be root on the
+      # host). It reads Docker through monitoring-docker-proxy (docker.local.host in its config).
+      - ../../config/tsdproxy/tsdproxy.yaml:/config/tsdproxy.yaml:ro
+      - ${APPDATA_DIR}/tsdproxy/data:/data
+      - ${APPDATA_DIR}/tsdproxy/authkey:/run/secrets/ts_authkey:ro
+    # On the host's network, so its tailnet nodes know the server's LAN address: devices at home
+    # then connect to them directly. Inside Docker's network they only knew the container's
+    # address, and home devices went through the router's public address or Tailscale's relay.
+    # It reaches the services by their container IPs, which the host routes to. Its dashboard
+    # (port 8080) is firewalled to this machine by scripts/bootstrap-host.sh.
+    network_mode: host
+    depends_on: [monitoring-docker-proxy]
+
+  # The Docker API, read only (GET), on this machine alone: TSDProxy lists and inspects the
+  # containers, follows their start and stop events and reads the networks; Beszel's agent
+  # (stacks/ops) reads their stats. It shows every container's environment, passwords included, so
+  # the firewall from scripts/bootstrap-host.sh lets only root, you and PUID connect to the port.
+  monitoring-docker-proxy:
+    image: linuxserver/socket-proxy@sha256:3089d0e7650e5dc15c1188c4a76424c6b940a99d3023cc1454c975d329e7cccd
+    container_name: monitoring-docker-proxy
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    memswap_limit: 512m
+    logging: *logging
+    restart: unless-stopped
+    environment:
+      CONTAINERS: "1"
+      EVENTS: "1"
+      INFO: "1"
+      NETWORKS: "1"
+      PING: "1"
+      VERSION: "1"
+      POST: "0"
+      # Minutes a stream may stay silent before the proxy cuts it (10 by default). TSDProxy's event
+      # stream is silent until a container starts or stops. Cut, TSDProxy reconnects within a
+      # second and sets up every address again, so a week keeps that from happening in normal use.
+      TIMEOUT_SERVER: "10080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    ports:
+      - 127.0.0.1:2375:2375
+    networks: [monitoring]
+
+  homepage:
+    image: ghcr.io/gethomepage/homepage:v2.11.0@sha256:4a82cc6e2cd63d709039a9ea8827274751a1bb04575ef354b8f7295c1d5403b3
+    container_name: homepage
+    security_opt: [no-new-privileges:true]
+    mem_limit: 768m
+    memswap_limit: 768m
+    logging: *logging
+    restart: unless-stopped
+    environment:
+      PUID: ${PUID}
+      PGID: ${PGID}
+      TZ: ${TZ}
+      # Reachable only through the tailnet (no host port), so skip Host checks. They'd also
+      # reject TSDProxy's health probes, which use the container IP.
+      HOMEPAGE_ALLOWED_HOSTS: "*"
+      LOG_TARGETS: stdout
+      # Values usable in config/homepage/*.yaml as {{HOMEPAGE_VAR_*}}.
+      HOMEPAGE_VAR_TAILNET: ${TS_TAILNET}
+      HOMEPAGE_VAR_JELLYFIN_API_KEY: ${JELLYFIN_API_KEY}
+      HOMEPAGE_VAR_NAVIDROME_USER: ${NAVIDROME_USER}
+      HOMEPAGE_VAR_NAVIDROME_TOKEN: ${NAVIDROME_TOKEN}
+      HOMEPAGE_VAR_NAVIDROME_SALT: ${NAVIDROME_SALT}
+      HOMEPAGE_VAR_RADARR_API_KEY: ${RADARR_API_KEY}
+      HOMEPAGE_VAR_SONARR_API_KEY: ${SONARR_API_KEY}
+      HOMEPAGE_VAR_PROWLARR_API_KEY: ${PROWLARR_API_KEY}
+      HOMEPAGE_VAR_BAZARR_API_KEY: ${BAZARR_API_KEY}
+      HOMEPAGE_VAR_SEERR_API_KEY: ${SEERR_API_KEY}
+    volumes:
+      - ../../config/homepage:/app/config:ro
+      # Only the tiles and bookmarks of the services that are on, written by ./homeserver (init and up).
+      - type: bind
+        source: ${APPDATA_DIR}/homepage/services.yaml
+        target: /app/config/services.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${APPDATA_DIR}/homepage/bookmarks.yaml
+        target: /app/config/bookmarks.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      - proxy
+    labels:
+      tsdproxy.enable: "true"
+      tsdproxy.name: home
+      tsdproxy.port.1: 443/https:3000/http
+
+networks:
+  proxy:
+    external: true
+  monitoring:
+    # Docker suppresses published ports on internal networks. The proxy's only
+    # published endpoint is loopback, for TSDProxy and Beszel's agent in the host network.
+    driver: bridge

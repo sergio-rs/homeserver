@@ -1,0 +1,131 @@
+# Music requests: Soulbeet (search a track or an album, download it and file it in Navidrome) and
+# slskd (the Soulseek client Soulbeet drives).
+# Cap container logs (Docker's json-file default grows without limit).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+services:
+  # Search a track or an album: Soulbeet downloads it from Soulseek through slskd, tags it with
+  # beets and files it under MUSIC_SOULBEET_DIR/<your user>, which Navidrome shows as /music/<your user>.
+  soulbeet:
+    profiles: [music-requests]
+    image: docker.io/docccccc/soulbeet:1.0.0-beta-0-full@sha256:8148f6f073a4147b7669db3c70e227fb8980d0dde2a6341ee26fbf36f8680b57
+    container_name: soulbeet
+    security_opt: [no-new-privileges:true]
+    # 150 MB idle; beets imports and the audio analysis worker come on top.
+    mem_limit: 2g
+    memswap_limit: 2g
+    logging: *logging
+    restart: unless-stopped
+    user: ${PUID}:${PGID}
+    environment:
+      TZ: ${TZ}
+      DATABASE_URL: sqlite:/data/soulbeet.db
+      DOWNLOAD_PATH: /downloads
+      # With Navidrome's address, you sign in with your Navidrome account.
+      NAVIDROME_URL: http://navidrome:4533
+      NAVIDROME_MUSIC_PATH: /music
+      BEETS_ALBUM_MODE: auto
+      # beets' plugins and settings for this server (services/soulbeet/beets.yaml). An overlay of
+      # your own replaces it: give it the pluginpath and the singlealbum plugin that file adds.
+      BEETS_CONFIG_OVERLAY: /opt/homeserver-beets/beets.yaml
+      SLSKD_URL: http://slskd:5030
+      SLSKD_API_KEY: ${SLSKD_API_KEY}
+      PUBLIC_URL: https://soulbeet.${TS_TAILNET}
+      MCP: "off"
+    volumes:
+      - ${APPDATA_DIR}/soulbeet:/data
+      - ${MUSIC_SOULBEET_DIR:-/srv/media/library/soulbeet}:/music
+      # The same folder slskd downloads to.
+      - ${SOULBEET_DOWNLOADS_DIR:-/srv/media/library/soulbeet-downloads}:/downloads
+      - ../../services/soulbeet:/opt/homeserver-beets:ro
+    depends_on: [navidrome, slskd]
+    networks:
+      - proxy
+      - soulseek
+    labels:
+      tsdproxy.enable: "true"
+      tsdproxy.name: soulbeet
+      tsdproxy.port.1: 443/https:9765/http
+    healthcheck:
+      # The image has no shell, curl or wget.
+      test: ["CMD", "/usr/bin/python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9765/healthz', timeout=5)"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+  # It has no address of its own. Its own network, shared only with Soulbeet and Uptime Kuma, which
+  # asks whether it answers: once its port is forwarded, peers on the internet connect to it, so it
+  # shares none with the other apps.
+  slskd:
+    profiles: [music-requests]
+    image: slskd/slskd:0.26.2@sha256:d0963a3e5b16facd295bf4f2156dad0182f246b1b21a032cae12f5494c694843
+    container_name: slskd
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1g
+    memswap_limit: 1g
+    logging: *logging
+    restart: unless-stopped
+    user: ${PUID}:${PGID}
+    environment:
+      TZ: ${TZ}
+      SLSKD_REMOTE_CONFIGURATION: "true"
+      SLSKD_SLSK_USERNAME: ${SOULSEEK_USERNAME}
+      SLSKD_SLSK_PASSWORD: ${SOULSEEK_PASSWORD}
+      SLSKD_API_KEY: ${SLSKD_API_KEY}
+      SLSKD_PASSWORD: ${SLSKD_WEB_PASSWORD}
+      SLSKD_SHARED_DIR: /shared
+    volumes:
+      - ${APPDATA_DIR}/slskd:/app
+      - ${SOULBEET_DOWNLOADS_DIR:-/srv/media/library/soulbeet-downloads}:/app/downloads
+      # What other Soulseek users can download from you: an empty folder until SOULSEEK_SHARE_DIR
+      # names one.
+      - ${SOULSEEK_SHARE_DIR:-${APPDATA_DIR}/slskd-shared}:/shared:ro
+    # Soulseek's listening port: on this server alone until SOULSEEK_LISTEN_ADDRESS is 0.0.0.0.
+    ports:
+      - ${SOULSEEK_LISTEN_ADDRESS:-127.0.0.1}:50300:50300/tcp
+    networks:
+      - soulseek
+
+  # Where a phone hands over a playlist link, from a form or Android's Share menu
+  # (services/music-share). It only writes the link into the inbox; scripts/music-sync.py reads it.
+  music-share:
+    profiles: [music-requests]
+    image: python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
+    container_name: music-share
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    memswap_limit: 128m
+    logging: *logging
+    restart: unless-stopped
+    user: ${PUID}:${PGID}
+    read_only: true
+    command: python /app/app.py
+    environment:
+      PYTHONUNBUFFERED: "1"
+      MEDIA_LANGUAGE: ${MEDIA_LANGUAGE:-}
+      MUSIC_SHARE_SETS: ${MUSIC_SHARE_SETS:-}
+    volumes:
+      - ../../services/music-share:/app:ro
+      # It reads the lists you follow and writes only the inbox.
+      - ${APPDATA_DIR}/music-sync:/data:ro
+      - ${APPDATA_DIR}/music-sync/inbox:/data/inbox
+    networks: [proxy]
+    labels:
+      tsdproxy.enable: "true"
+      tsdproxy.name: music-share
+      tsdproxy.port.1: 443/https:8080/http
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import socket; socket.create_connection(('localhost', 8080), 5)"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+
+networks:
+  proxy:
+    external: true
+  soulseek:

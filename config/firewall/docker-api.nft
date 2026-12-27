@@ -1,0 +1,13 @@
+# Only root, you and the apps' user reach the read-only Docker API on port 2375 (stacks/core): it
+# shows every container's settings, passwords included, and a loopback port is open to every user
+# of the machine. scripts/docker-api-firewall.sh puts the "define docker_api_users" line above this
+# and loads it. A table of its own, so it touches neither Docker's rules nor your firewall's. The
+# port is published on 127.0.0.1 only, so an IPv4 table covers it, also on a kernel without "inet" tables.
+table ip homeserver_docker_api
+delete table ip homeserver_docker_api
+table ip homeserver_docker_api {
+  chain output {
+    type filter hook output priority filter; policy accept;
+    tcp dport 2375 meta skuid != $docker_api_users reject with tcp reset
+  }
+}

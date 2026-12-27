@@ -1,0 +1,52 @@
+# Module manifest, read by ./homeserver (docs/cli.md#module-manifests).
+title = "Music requests"
+icon = "🎧"
+group = "Films, series and music"
+tagline = "Ask for a song or an album, and it lands in your music"
+summary = "Search a track or an album, and it downloads from Soulseek, gets its tags and cover, and shows up in Navidrome under your name. Uses Soulbeet and slskd. For music you have the right to download."
+opt_in = true
+requires = ["music"]
+env = ["SOULSEEK_USERNAME", "SOULSEEK_PASSWORD"]
+dirs = ["${APPDATA_DIR}/soulbeet", "${APPDATA_DIR}/slskd", "${APPDATA_DIR}/slskd-shared", "${APPDATA_DIR}/music-sync/inbox", "${MUSIC_SOULBEET_DIR:-/srv/media/library/soulbeet}",
+        "${SOULBEET_DOWNLOADS_DIR:-/srv/media/library/soulbeet-downloads}"]
+urls = ["https://soulbeet.${TS_TAILNET}", "https://music-share.${TS_TAILNET}"]
+signin = "Sign in with your music account: NAVIDROME_USER and NAVIDROME_PASSWORD in .env (./homeserver env get NAVIDROME_PASSWORD prints one). For Soulbeet's own settings, the user is admin and setup made its password: ./homeserver env get SOULBEET_ADMIN_PASSWORD."
+
+[generate]
+SLSKD_API_KEY = "hex:32"
+SLSKD_WEB_PASSWORD = "hex:16"
+
+[[ask]]
+key = "SOULSEEK_USERNAME"
+label = "A Soulseek user name"
+help = "Soulseek is the network the music comes from. There is no sign-up page: the first time a name signs in, with the password you give next, it becomes yours. Pick one nobody would have."
+example = "your-soulseek-name"
+later = "Without it, searches find nothing."
+
+[[ask]]
+key = "SOULSEEK_PASSWORD"
+label = "The password for that Soulseek user"
+help = "For a new name, any password you choose; for a name you already use, its password."
+secret = true
+link = "https://www.slsknet.org/"
+steps = ["Soulseek has no sign-up form: nothing to do on its site", "For a new name, make up a password here; for a name you already use, type its password"]
+later = "Without it, searches find nothing."
+
+[[setup]]
+when = "configure"
+run = "make music-requests-init"
+does = "Give Soulbeet's admin its own password and show your requests in Navidrome"
+
+[[phone]]
+name = "Soulbeet"
+package = "soulbeet.insynia.fr"
+get = "https://github.com/terry90/soulbeet/releases"
+then = "enter https://soulbeet.${TS_TAILNET} as the server and sign in with your music user and password."
+
+# What ./homeserver panel shows for this module (docs/cli.md, "The status board").
+[[parts]]
+id = "music-requests"
+group = "Media"
+name = "Music requests"
+containers = ["soulbeet", "slskd", "music-share"]
+needs = ["network", "music"]

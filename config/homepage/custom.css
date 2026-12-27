@@ -1,0 +1,7 @@
+/* https://gethomepage.dev/configs/custom-css-js/ */
+/* Homepage shows a group's arrow only under the mouse: on a phone, a folded group looked like an empty one. */
+.services-group button > svg,
+.bookmark-group button > svg {
+  opacity: 1;
+  margin-left: 0.25rem;
+}

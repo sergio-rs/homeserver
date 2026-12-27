@@ -1,0 +1,226 @@
+# Sure (we-promise/sure, personal finance). An install moved here from another computer keeps its
+# data, so the bank connections (Enable Banking) carry on without authorizing again. https://finance.<tailnet>,
+# tailnet only. docs/runbook.md, "Money".
+
+# Cap container logs (Docker's json-file default grows without limit).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+# Its secrets live in APPDATA_DIR/sure/config/.env (mode 600). `./homeserver init` generates
+# SECRET_KEY_BASE, POSTGRES_PASSWORD and, while the database is empty, the three
+# ACTIVE_RECORD_ENCRYPTION_* keys there (module.toml); an install moved from another computer
+# brings its own file: without the keys it was set up with, the saved bank credentials can't be read. Backrest keeps that file with the rest of
+# appdata, and Sure's own backups (sure-backup) copy it into every bundle.
+x-sure-env: &sure-env
+  env_file:
+    - path: ${APPDATA_DIR}/sure/config/.env
+      required: false
+
+x-rails: &rails
+  image: ghcr.io/we-promise/sure:2026.12.9@sha256:e0b7770bfcbeb6ea02a9508bd53b12ee20822c1c43111c7e73a204210ab99d67
+  <<: *sure-env
+  logging: *logging
+  restart: unless-stopped
+  volumes:
+    - ${APPDATA_DIR}/sure/storage:/rails/storage
+  depends_on:
+    sure-postgres:
+      condition: service_healthy
+    sure-redis:
+      condition: service_healthy
+
+x-rails-env: &rails-env
+  TZ: ${TZ}
+  SELF_HOSTED: "true"
+  APP_DOMAIN: finance.${TS_TAILNET}
+  POSTGRES_USER: sure_user
+  POSTGRES_DB: sure_production
+  DB_HOST: sure-postgres
+  DB_PORT: "5432"
+  REDIS_URL: redis://sure-redis:6379/1
+  ACTIVE_RECORD_ENCRYPTION_SUPPORT_UNENCRYPTED_DATA: "false"
+  # Google sign-in (GOOGLE_OAUTH_CLIENT_ID/SECRET in the secrets file) only opens an existing user,
+  # linked once with its password; it never creates one.
+  AUTH_JIT_MODE: link_only
+  # No usage pings to its developers (PostHog).
+  POSTHOG_FEEDBACK_ENABLED: "false"
+  # TSDProxy ends HTTPS and talks plain HTTP to it.
+  RAILS_FORCE_SSL: "false"
+  RAILS_ASSUME_SSL: "true"
+  # Less memory for one person: fewer threads (the worker gets 2 - 1 AI = 1 for syncs), and glibc's
+  # per-thread arenas capped, which keeps Ruby's heap from fragmenting.
+  RAILS_MAX_THREADS: "2"
+  WEB_CONCURRENCY: "1"
+  MALLOC_ARENA_MAX: "2"
+  PORT: "3000"
+
+services:
+  sure-web:
+    profiles: [finance]
+    <<: *rails
+    container_name: sure-web
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1g  # worst seen: 671 MB
+    memswap_limit: 1g
+    environment: *rails-env
+    networks: [finance, sure]
+    labels:
+      tsdproxy.enable: "true"
+      tsdproxy.name: finance
+      tsdproxy.port.1: 443/https:3000/http
+
+  # Runs the bank syncs (Enable Banking) sure-schedule asks for, and imports.
+  sure-worker:
+    profiles: [finance]
+    <<: *rails
+    container_name: sure-worker
+    security_opt: [no-new-privileges:true]
+    command: bundle exec sidekiq
+    mem_limit: 1g  # worst seen: 562 MB
+    memswap_limit: 1g
+    environment: *rails-env
+    networks: [sure]
+
+  sure-postgres:
+    profiles: [finance]
+    image: postgres:16.16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+    # Only its password, not the keys to what it stores. `./homeserver init` copies it from the
+    # secrets file. PostgreSQL reads it to make a new database: one that has data starts without it.
+    env_file:
+      - path: ${APPDATA_DIR}/sure/config/postgres.env
+        required: false
+    container_name: sure-postgres
+    security_opt: [no-new-privileges:true]
+    mem_limit: 384m
+    memswap_limit: 384m
+    logging: *logging
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: sure_user
+      POSTGRES_DB: sure_production
+    volumes:
+      - ${APPDATA_DIR}/sure/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sure_user -d sure_production"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks: [sure]
+
+  sure-redis:
+    profiles: [finance]
+    image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
+    container_name: sure-redis
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    memswap_limit: 128m
+    logging: *logging
+    restart: unless-stopped
+    volumes:
+      - ${APPDATA_DIR}/sure/redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks: [sure]
+
+  # Syncs the banks at the times in FINANCE_SYNC_TIMES, confirms the transfers between your own
+  # accounts half an hour later, and reads the statement PDFs sure-statements takes
+  # (config/sure/sure-schedule.rb). A shell sleep loop like sure-backup.
+  sure-schedule:
+    profiles: [finance]
+    <<: *rails
+    container_name: sure-schedule
+    security_opt: [no-new-privileges:true]
+    entrypoint: ["sh", "/schedule/sure-schedule.sh"]
+    mem_limit: 512m  # Rails only while a run lasts
+    memswap_limit: 512m
+    environment:
+      <<: *rails-env
+      FINANCE_SYNC_TIMES: ${FINANCE_SYNC_TIMES:-15:00,23:00}
+    volumes:
+      - ${APPDATA_DIR}/sure/storage:/rails/storage
+      - ../../config/sure:/schedule:ro
+      - ${APPDATA_DIR}/sure/statements:/statements
+    networks: [sure]
+
+  # Where you hand Sure a statement PDF, from a form or Android's Share menu
+  # (services/sure-statements). It only writes the file into the inbox; sure-schedule reads it.
+  sure-statements:
+    profiles: [finance]
+    image: python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
+    container_name: sure-statements
+    security_opt: [no-new-privileges:true]
+    # The process is ~5 MB; the kernel's own cache for it grows to whatever is left (worst seen: 55 MB).
+    mem_limit: 128m
+    memswap_limit: 128m
+    logging: *logging
+    restart: unless-stopped
+    user: ${PUID}:${PGID}
+    read_only: true
+    command: python /app/app.py
+    environment:
+      PYTHONUNBUFFERED: "1"
+      MEDIA_LANGUAGE: ${MEDIA_LANGUAGE:-}
+    volumes:
+      - ../../services/sure-statements:/app:ro
+      - ${APPDATA_DIR}/sure/statements/inbox:/inbox
+    networks: [finance]
+    labels:
+      tsdproxy.enable: "true"
+      tsdproxy.name: finance-import
+      tsdproxy.port.1: 443/https:8080/http
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import socket; socket.create_connection(('localhost', 8080), 5)"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+
+  # Sure's own daily backup (database dump, uploaded files and config/.env) at 02:00 UTC, kept 7
+  # days, into APPDATA_DIR/sure/backups, which Backrest copies off with the rest of appdata (the live
+  # database folder is left out of it: a copy taken while it runs may not open). A shell sleep loop.
+  sure-backup:
+    profiles: [finance]
+    image: ghcr.io/we-promise/sure:2026.12.9@sha256:e0b7770bfcbeb6ea02a9508bd53b12ee20822c1c43111c7e73a204210ab99d67
+    <<: *sure-env
+    container_name: sure-backup
+    security_opt: [no-new-privileges:true]
+    user: "0"
+    entrypoint: ["bin/sure-backup"]
+    mem_limit: 256m
+    memswap_limit: 256m
+    logging: *logging
+    restart: unless-stopped
+    environment:
+      POSTGRES_HOST: sure-postgres
+      POSTGRES_USER: sure_user
+      POSTGRES_DB: sure_production
+      BACKUP_SCHEDULE: "0 2 * * *"
+      BACKUP_KEEP_DAYS: "7"
+      INSTANCE_ID: homeserver
+    volumes:
+      - ${APPDATA_DIR}/sure/backups:/backups
+      - ${APPDATA_DIR}/sure/storage:/rails/storage
+      - ${APPDATA_DIR}/sure/config:/config:ro
+    depends_on:
+      sure-postgres:
+        condition: service_healthy
+    networks: [sure]
+    healthcheck:
+      # Healthy while the newest bundle is under 26 hours old: one is made every day at 02:00 UTC. A
+      # container made, or a server started, in the last 26 hours may not have had its turn yet.
+      # Restarting the container changes neither, so scripts/container_watch.py, which restarts an
+      # unhealthy one, does get to tell the phone.
+      test: ["CMD-SHELL", "find /backups -path '*/.tmp-*' -prune -o -name manifest.json -mmin -1560 -print | grep -q . || find /.dockerenv -mmin -1560 | grep -q . || [ $$(cut -d. -f1 /proc/uptime) -lt 93600 ]"]
+      interval: 60s
+      timeout: 10s
+
+networks:
+  # The money pages and the uptime checks alone (compose.yaml).
+  finance:
+  # What only Sure itself uses: its database and its queue, which asks for no password.
+  sure:

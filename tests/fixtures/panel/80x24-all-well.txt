@@ -1,0 +1,24 @@
+╭─ ● homeserver ── v2026.11.5 ── updated 3 h ago ─────── All 23 well ── 23:00 ─╮
+│ CPU    ━━━━───────────────  19%  58°C   Disk        ━━━━━━━━━━━━━━━━━━─  92% │
+│ Memory ━━━━━━━━━━─────────  50%         Backup disk ━━━━━━━━━━─────────  51% │
+╰────────────────────────────────────────────── last backup 2 h ago ── up 4 d ─╯
+  ● Media             9/9   ● Photos            1/1   ● System            8/8
+    ● Player                  ● Gallery                 ● Private network
+    ● Requests              ● Passwords         2/2     ● Home page
+    ● Series                  ● Vault                   ● Tunnel
+    ● Films                   ● Daily copy              ● Recovery
+    ● Search                ● Tasks             1/1     ● File sync
+    ● Downloads               ● Lists                   ○ Files  off
+    ● Cloud library           ○ Documents  off          ○ Ad blocking  off
+    ● Subtitles               ○ Calendar  off           ● Alerts
+    ● Music                 ● Money             1/1     ● Monitoring
+    ○ Music requests  off     ● Finances                ● Backups
+    ○ Books & manga  off    ● Home              1/1     ○ CI  off
+                              ● Home automation
+── Depends on ──────────────────────────────────────────────────────────────────
+  18 apps → Private network → Tailscale
+  Requests → Player → Cloud library → Downloads → TorBox
+  Downloads → Tunnel → Cloudflare
+  Finances → Enable Banking
+  Requests · Subtitles · Recovery → Series · Films
+  Series · Films → Search · Downloads

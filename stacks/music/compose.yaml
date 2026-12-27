@@ -1,0 +1,65 @@
+# Music: Navidrome (your music library, Subsonic API for the phone and desktop apps).
+# Cap container logs (Docker's json-file default grows without limit).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+x-media: &media
+  type: bind
+  read_only: true
+  bind:
+    # Fail instead of creating empty folders if the media drive isn't mounted.
+    create_host_path: false
+
+# The Real-Debrid mount, same path as in stacks/automation so the library's symlinks resolve.
+x-debrid: &debrid
+  type: bind
+  source: ${DEBRID_MOUNT}
+  target: ${DEBRID_MOUNT}
+  read_only: true
+  bind:
+    propagation: rslave
+    create_host_path: false
+
+services:
+  navidrome:
+    profiles: [music]
+    image: deluan/navidrome:0.66.0@sha256:3df0fca81d2b81d3ccff31ab654dff091f87925aaf88ff1724fc4a6baed2e04f
+    container_name: navidrome
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    memswap_limit: 512m
+    logging: *logging
+    restart: unless-stopped
+    user: ${PUID}:${PGID}
+    environment:
+      TZ: ${TZ}
+      # Your own music is the main library. Soulbeet gives each of its users a library of their own
+      # at /music/<user>, so the main one must not hold those folders: each song would show twice.
+      ND_MUSICFOLDER: /music/Library
+      ND_DATAFOLDER: /data
+      ND_SCANSCHEDULE: 1h
+      ND_LOGLEVEL: info
+      ND_ENABLEINSIGHTSCOLLECTOR: "false"
+    volumes:
+      - ${APPDATA_DIR}/navidrome:/data
+      # What Music requests files, a folder per user. Your own music sits inside it as /music/Library.
+      - <<: *media
+        source: ${MUSIC_SOULBEET_DIR:-/srv/media/library/soulbeet}
+        target: /music
+      - <<: *media
+        source: ${MUSIC_DIR}
+        target: /music/Library
+      - *debrid
+    networks:
+      - proxy
+    labels:
+      tsdproxy.enable: "true"
+      tsdproxy.name: music
+      tsdproxy.port.1: 443/https:4533/http
+
+networks:
+  proxy:
+    external: true

@@ -1,0 +1,97 @@
+# Home Assistant (smart home), https://ha.<tailnet>, tailnet only. The official container on the proxy
+# network, not the host's: no mDNS/SSDP discovery or host Bluetooth, so devices are added by address
+# and Bluetooth comes from an ESP32 proxy, and port 8123 isn't open on the LAN.
+# docs/runbook.md, "Home".
+
+# Cap container logs (Docker's json-file default grows without limit).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+services:
+  homeassistant:
+    profiles: [home]
+    image: ghcr.io/home-assistant/home-assistant:2026.12.3@sha256:fa89e5dd48140095bf5294949a4c8fdf5fd1bcf25bd2ef5b94638a68a140bbae
+    container_name: homeassistant
+    security_opt: [no-new-privileges:true]
+    # Worst seen: 922 MB on 2026.12 with Reolink, Roborock and go2rtc (about 700 MB its own, the rest
+    # file cache), up from ~700 MB. At 1g it ran into the limit, and a kill mid-write is how its
+    # SQLite history gets corrupted.
+    mem_limit: 2g
+    memswap_limit: 2g
+    cpus: 1
+    logging: *logging
+    restart: unless-stopped
+    # Time to save its history database as it stops: Docker's default 10 s cut it off on every
+    # restart ("could not validate that the sqlite3 database ... was shutdown cleanly").
+    stop_grace_period: 2m
+    environment:
+      TZ: ${TZ}
+      # Its own address, for links in a package: !env_var HA_URL.
+      HA_URL: https://ha.${TS_TAILNET}
+    volumes:
+      # Settings, the history database (home-assistant_v2.db) and HA's own backups (backups/), in
+      # appdata for Backrest. configuration.yaml and .storage/http come from make home-prepare.
+      - ${APPDATA_DIR}/homeassistant:/config
+      # Your own packages (automations, helpers, scripts), a folder per feature, read only: a change
+      # there reaches Home Assistant through the update, after its config check. docs/runbook.md, "Home".
+      - ../../local/homeassistant:/config/packages:ro
+      # Its media folder (Media > My media): photos a package saves with camera.snapshot, such as
+      # the cat camera's. Outside /config, so Home Assistant's own backups leave it out.
+      - ${APPDATA_DIR}/homeassistant-media:/media
+    # A Zigbee USB adapter (optional): HA_ZIGBEE_DEVICE is its /dev/serial/by-id/ path, and Home
+    # Assistant sees it as /dev/zigbee, so ZHA keeps its port when the host numbers it differently.
+    # Unset, it gets /dev/null there. Docker needs the adapter plugged in to start the container.
+    devices:
+      - ${HA_ZIGBEE_DEVICE:-/dev/null}:/dev/zigbee
+    networks: [proxy]
+    labels:
+      tsdproxy.enable: "true"
+      tsdproxy.name: ha
+      tsdproxy.port.1: 443/https:8123/http
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8123/manifest.json', timeout=5)"]
+      interval: 60s
+      timeout: 10s
+      start_period: 5m
+      retries: 3
+
+  # An AI assistant reads the home (states and history) through Home Assistant's MCP server and can't
+  # control it: this proxy holds an admin token and passes on POST /api/mcp alone, which the MCP
+  # Server serves Read-only. The computer has only HA_MCP_PROXY_SECRET. docs/runbook.md, "Home".
+  ha-mcp-proxy:
+    profiles: [mcp]
+    image: python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
+    container_name: ha-mcp-proxy
+    security_opt: [no-new-privileges:true]
+    # The process is ~6 MB; the kernel's own cache for it grows to whatever is left (worst seen: 54 MB).
+    mem_limit: 128m
+    memswap_limit: 128m
+    logging: *logging
+    restart: unless-stopped
+    user: ${PUID}:${PGID}
+    read_only: true
+    command: python /app/app.py
+    environment:
+      PYTHONUNBUFFERED: "1"
+      HA_MCP_TOKEN: ${HA_MCP_TOKEN:-}
+      HA_MCP_PROXY_SECRET: ${HA_MCP_PROXY_SECRET:-}
+    volumes:
+      - ../../services/ha-mcp-proxy:/app:ro
+    depends_on: [homeassistant]
+    networks: [proxy]
+    labels:
+      tsdproxy.enable: "true"
+      tsdproxy.name: ha-mcp
+      tsdproxy.port.1: 443/https:8080/http
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import socket; socket.create_connection(('localhost', 8080), 5)"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+
+networks:
+  proxy:
+    external: true

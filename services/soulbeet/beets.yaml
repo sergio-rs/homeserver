@@ -1,0 +1,5 @@
+# Laid over the beets settings Soulbeet's image ships (BEETS_CONFIG_OVERLAY). A list replaces the
+# image's own: plugins is the full image's list with singlealbum.py added, which gives a single the
+# release it came out on as its album.
+pluginpath: [/opt/beets-plugins, /data/beets-plugins, /opt/homeserver-beets]
+plugins: chroma musicbrainz mbtwopass fetchart embedart mbenrich lyrics lastgenre scrub replaygain mbsync the duplicates missing importadded info smartplaylist inline types ftintitle singlealbum

@@ -1,0 +1,94 @@
+# Paperless-ngx (your papers as searchable documents), https://documents.<tailnet>, tailnet only.
+# A PDF or a photo of a page becomes a document with its text, date and sender. docs/runbook.md,
+# "Documents".
+
+# Cap container logs (Docker's json-file default grows without limit).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+services:
+  paperless:
+    profiles: [documents]
+    image: ghcr.io/paperless-ngx/paperless-ngx:3.6.3@sha256:51992fd0d2b070a52c55b389025ee13d80991f05828f3c07b360e15d6a58b517
+    container_name: paperless
+    security_opt: [no-new-privileges:true]
+    mem_limit: 2g
+    memswap_limit: 2g
+    logging: *logging
+    restart: unless-stopped
+    # Starts as you, with no root step inside. The price: no language beyond the five the image
+    # carries (PAPERLESS_OCR_LANGUAGES installs packages as root).
+    user: ${PUID}:${PGID}
+    environment:
+      PAPERLESS_URL: https://documents.${TS_TAILNET}
+      # Any host name, on top of the one above: the uptime check asks for it as paperless:8000 and
+      # TSDProxy's own check by its address on the Docker network, and both got a 400 and an ERROR
+      # line each time. It has no host port, so only the tailnet and the server's containers reach it.
+      PAPERLESS_ALLOWED_HOSTS: "*"
+      # Signs the login sessions. Paperless refuses to start without it.
+      PAPERLESS_SECRET_KEY: ${PAPERLESS_SECRET_KEY:-}
+      # The first user, made at the first start. A later change here doesn't touch an existing user.
+      PAPERLESS_ADMIN_USER: ${PAPERLESS_ADMIN_USER:-admin}
+      PAPERLESS_ADMIN_PASSWORD: ${PAPERLESS_ADMIN_PASSWORD:-}
+      PAPERLESS_TIME_ZONE: ${TZ}
+      # The language most of your papers are in: eng, spa, fra, deu or ita, or two joined (spa+eng).
+      PAPERLESS_OCR_LANGUAGE: ${DOCUMENTS_LANGUAGE:-eng}
+      PAPERLESS_REDIS: redis://paperless-redis:6379
+      # SQLite, in data/db.sqlite3 with the search index, in appdata for Backrest.
+      PAPERLESS_DBENGINE: sqlite
+      # One document at a time on two cores: reading a long scan is the heavy moment, and the
+      # default takes every core.
+      PAPERLESS_TASK_WORKERS: "1"
+      PAPERLESS_THREADS_PER_WORKER: "2"
+      PAPERLESS_WEBSERVER_WORKERS: "1"
+      # TSDProxy ends HTTPS and talks plain HTTP to it.
+      PAPERLESS_COOKIE_SECURE: "true"
+      PAPERLESS_PROXY_SSL_HEADER: '["HTTP_X_FORWARDED_PROTO", "https"]'
+    volumes:
+      - ${APPDATA_DIR}/paperless/data:/usr/src/paperless/data
+      # The documents themselves: originals, their archive copies and thumbnails.
+      - ${APPDATA_DIR}/paperless/media:/usr/src/paperless/media
+      # A file dropped here is taken in and removed.
+      - ${APPDATA_DIR}/paperless/consume:/usr/src/paperless/consume
+      # Where `document_exporter ../export` writes (runbook, "Restoring").
+      - ${APPDATA_DIR}/paperless/export:/usr/src/paperless/export
+    depends_on:
+      paperless-redis:
+        condition: service_healthy
+    networks: [documents, paperless]
+    labels:
+      tsdproxy.enable: "true"
+      tsdproxy.name: documents
+      tsdproxy.port.1: 443/https:8000/http
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "--max-time", "5", "http://localhost:8000/accounts/login/"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+
+  # The queue of work to do (documents to read, the nightly jobs). Nothing is kept on disk: a file
+  # still waiting when it restarts is in the consume folder and is taken again.
+  paperless-redis:
+    profiles: [documents]
+    image: valkey/valkey:9@sha256:3add1a336a920ea54770a001ab6feb3da5fceea96a40373a3a2cd469b815f0b7
+    container_name: paperless-redis
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    memswap_limit: 128m
+    logging: *logging
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks: [paperless]
+
+networks:
+  # Paperless's page and the uptime checks alone (compose.yaml).
+  documents:
+  paperless:

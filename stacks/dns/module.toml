@@ -1,0 +1,35 @@
+title = "Ad blocking"
+icon = "🚫"
+group = "Looking after the server"
+tagline = "Fewer ads and trackers on every device at home"
+summary = "Blocks ads and trackers for the phones, computers and TVs on your home network, with nothing to install on them. While the server is off, a device that asks only it can't open anything, so read its guide before you point the router at it. Uses AdGuard Home."
+opt_in = true
+dirs = ["${APPDATA_DIR}/adguardhome/conf", "${APPDATA_DIR}/adguardhome/work"]
+private_dirs = ["${APPDATA_DIR}/adguardhome"]
+urls = ["https://dns.${TS_TAILNET}"]
+signin = "The user is admin and init made its password: ./homeserver env get DNS_ADMIN_PASSWORD prints it."
+
+[generate]
+DNS_ADMIN_PASSWORD = "hex:12"
+
+[[ask]]
+key = "DNS_LAN_IP"
+label = "This server's address on your home network"
+help = "The devices at home send their DNS questions to this address. ip -4 -br addr lists it (192.168.x.y on your Ethernet or Wi-Fi); give it a fixed lease in the router so it doesn't change."
+example = "10.0.0.20"
+later = "Without it, ad blocking answers on this server only and blocks nothing for the house."
+pattern = '^[0-9]{1,3}(\.[0-9]{1,3}){3}$'
+optional = true
+
+[[setup]]
+when = "configure"
+run = "make dns-init"
+does = "Give ad blocking its login and start it"
+
+# What ./homeserver panel shows for this module (docs/cli.md, "The status board").
+[[parts]]
+id = "dns"
+group = "System"
+name = "Ad blocking"
+containers = ["adguardhome"]
+needs = ["network"]

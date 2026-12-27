@@ -1,0 +1,37 @@
+title = "Passwords"
+icon = "🔑"
+group = "Your own things"
+tagline = "All your passwords, safe on every device"
+summary = "A password manager for your phone, computer and browser, with automatic backups. Works with the free Bitwarden apps."
+recommends = ["backups"]
+dirs = ["${APPDATA_DIR}/vaultwarden/data", "${APPDATA_DIR}/vaultwarden/backups"]
+private_dirs = ["${APPDATA_DIR}/vaultwarden"]
+urls = ["https://vault.${TS_TAILNET}"]
+signin = "Sign-up is closed. ./homeserver signup opens it while you create your account at https://vault.${TS_TAILNET} (Create account), and closes it again. Your master password is never stored on the server."
+
+[[setup]]
+when = "configure"
+run = "make vault-backup"
+needs = ["backups"]
+does = "Include your passwords in backups"
+
+[[phone]]
+name = "Bitwarden"
+package = "com.x8bit.bitwarden"
+get = "https://bitwarden.com/download/#downloads-mobile"
+then = "on the login screen choose Self-hosted, enter https://vault.${TS_TAILNET}, then sign in. To fill in passwords, turn on Settings → Autofill → Autofill services, and there the integration with your browser (Chrome, Brave)."
+
+# What ./homeserver panel shows for this module (docs/cli.md, "The status board").
+[[parts]]
+id = "vault"
+group = "Passwords"
+name = "Vault"
+containers = ["vaultwarden"]
+needs = ["network"]
+
+[[parts]]
+id = "vault-copy"
+group = "Passwords"
+name = "Daily copy"
+containers = ["vaultwarden-backup"]
+needs = ["vault"]

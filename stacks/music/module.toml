@@ -1,0 +1,32 @@
+# Module manifest, read by ./homeserver (docs/cli.md#module-manifests).
+title = "Music"
+icon = "🎵"
+group = "Films, series and music"
+tagline = "Your own Spotify, for the music you have"
+summary = "Listen to your music on the phone, computer or browser, with covers, playlists and offline downloads in the free Subsonic apps. Uses Navidrome."
+env = ["MUSIC_DIR"]
+# Navidrome's /music, read-only, with the folder MUSIC_DIR is mounted on inside it: Docker can't make
+# that mount point itself. The default is for a server whose .env is older than the key.
+dirs = ["${MUSIC_SOULBEET_DIR:-/srv/media/library/soulbeet}/Library"]
+urls = ["https://music.${TS_TAILNET}"]
+signin = "The user and password that setup made are NAVIDROME_USER and NAVIDROME_PASSWORD in .env: ./homeserver env get NAVIDROME_PASSWORD prints one."
+
+[[setup]]
+when = "configure"
+run = "make music-init"
+does = "Create your music account"
+
+[[phone]]
+name = "Tempus"
+package = "com.eddyizm.degoogled.tempus"
+# Its other build, and Soulbeet, which plays the same library.
+also = ["com.eddyizm.tempus", "soulbeet.insynia.fr"]
+then = "add a server at https://music.${TS_TAILNET} with your music user and password. Any Subsonic app does; with Music requests on, Soulbeet plays this library too and you need only one of them."
+
+# What ./homeserver panel shows for this module (docs/cli.md, "The status board").
+[[parts]]
+id = "music"
+group = "Media"
+name = "Music"
+containers = ["navidrome"]
+needs = ["network"]

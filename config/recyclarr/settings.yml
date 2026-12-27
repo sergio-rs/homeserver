@@ -1,0 +1,8 @@
+# Recyclarr's own settings: https://recyclarr.dev/reference/settings/server/
+server:
+  # Daily sync of the TRaSH-Guides quality definitions and custom formats (v9 dropped CRON_SCHEDULE).
+  schedule:
+    cron: "0 5 * * *"
+  # Text lines in docker logs, as before v9 (JSON by default when not on a terminal).
+  logging:
+    format: text

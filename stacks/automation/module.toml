@@ -1,0 +1,147 @@
+title = "Requests"
+icon = "🍿"
+group = "Films, series and music"
+tagline = "Ask for a title, the server looks for it"
+summary = "Needs a paid TorBox or Real-Debrid account. Search for a title, tap Request, and the server looks for it in the indexers and debrid account you set up, without filling your disk."
+requires = ["media"]
+recommends = ["ops"]
+env = ["LIBRARY_DIR", "DEBRID_MOUNT"]
+any_env = [["TORBOX_API_KEY", "REAL_DEBRID_API_KEY"]]
+private_dirs = ["${APPDATA_DIR}/arr-recovery", "${APPDATA_DIR}/arr-agent"]
+urls = ["https://requests.${TS_TAILNET}", "https://radarr.${TS_TAILNET}", "https://sonarr.${TS_TAILNET}", "https://prowlarr.${TS_TAILNET}", "https://debrid.${TS_TAILNET}"]
+
+[generate]
+PROWLARR_API_KEY = "hex:16"
+RADARR_API_KEY = "hex:16"
+SONARR_API_KEY = "hex:16"
+RECYCLARR_API_KEY = "hex:16"
+
+[extras]
+subtitles = { icon = "💬", title = "Subtitles", tagline = "In your language, found by themselves (Bazarr)", summary = "Subtitles in your language, found by themselves (Bazarr)", default = true }
+flaresolverr = { icon = "🧩", title = "Blocked sites", tagline = "Gets searches past a site's Cloudflare check (FlareSolverr)", summary = "Gets searches past a site's Cloudflare check (FlareSolverr)", default = true }
+agent = { icon = "🤖", title = "Download agent", tagline = "An AI that fixes stuck requests for you (needs Claude or ChatGPT)", summary = "An AI that fixes stuck requests for you (needs Claude or ChatGPT)" }
+emule = { icon = "🔎", title = "eMule", tagline = "Downloads from the eMule network (aMule)", summary = "Downloads from the eMule network (aMule)" }
+warp-exit = { icon = "🚪", title = "Exit node", tagline = "Your phone gets past a network block with one tap in Tailscale (Cloudflare WARP)", summary = "Your phone gets past a network block with one tap in Tailscale (Cloudflare WARP)" }
+
+
+
+[[setup]]
+when = "configure"
+run = "make arr-init"
+does = "Connect the on-demand apps to each other"
+
+[[setup]]
+when = "configure"
+run = "make seerr-init"
+does = "Set up the page where you ask for films"
+
+[[ask]]
+label = "Your TorBox or Real-Debrid account"
+help = "Requests plays what you ask for from a paid account at one of these two services. Pick the one you have."
+later = "Without a key yet, choose Later: ./homeserver up waits for it, or starts the rest with --force."
+secret = true
+
+[[ask.choices]]
+name = "TorBox"
+key = "TORBOX_API_KEY"
+help = "Requests signs in to your TorBox account with it."
+link = "https://torbox.app/settings"
+steps = ["Sign in and find 'API key' on the settings page", "Copy the key"]
+later = "Leave this empty to add it later."
+
+[[ask.choices]]
+name = "Real-Debrid"
+key = "REAL_DEBRID_API_KEY"
+help = "Requests signs in to your Real-Debrid account with it."
+link = "https://real-debrid.com/apitoken"
+steps = ["Sign in: the page shows your private API token", "Copy the token"]
+later = "Leave this empty to add it later."
+
+[[ask]]
+key = "PROWLARR_INDEXERS"
+label = "The indexers you use"
+help = "Indexers are where Requests looks for what you ask for, and you choose them. Name the ones you use and have the right to use, comma separated, as Prowlarr's Indexers > Add Indexer list spells them."
+later = "Left empty, Requests finds nothing until you add an indexer in Prowlarr."
+optional = true
+
+# What ./homeserver panel shows for this module (docs/cli.md, "The status board").
+[[parts]]
+id = "requests"
+group = "Media"
+name = "Requests"
+containers = ["seerr"]
+needs = ["player", "series", "films", "network"]
+
+[[parts]]
+id = "series"
+group = "Media"
+name = "Series"
+containers = ["sonarr"]
+needs = ["search", "downloads", "network"]
+
+[[parts]]
+id = "films"
+group = "Media"
+name = "Films"
+containers = ["radarr"]
+needs = ["search", "downloads", "network"]
+
+[[parts]]
+id = "search"
+group = "Media"
+name = "Search"
+containers = ["prowlarr", "torznab-torrentio", "flaresolverr/flaresolverr"]
+needs = ["network"]
+
+[[parts]]
+id = "downloads"
+group = "Media"
+name = "Downloads"
+containers = ["decypharr", "debrid-proxy"]
+needs = ["torbox", "real-debrid", "tunnel", "network"]
+
+# The folder the films stream from: Decypharr's mount. Jellyfin plays nothing on demand without it.
+[[parts]]
+id = "library"
+group = "Media"
+name = "Cloud library"
+mount = "${DEBRID_MOUNT}"
+needs = ["downloads"]
+
+[[parts]]
+id = "subtitles"
+group = "Media"
+name = "Subtitles"
+containers = ["subtitles/bazarr"]
+needs = ["series", "films", "network"]
+
+[[parts]]
+id = "tunnel"
+group = "System"
+name = "Tunnel"
+containers = ["warp"]
+needs = ["cloudflare"]
+
+[[parts]]
+id = "recovery"
+group = "System"
+name = "Recovery"
+containers = ["arr-recovery"]
+needs = ["series", "films"]
+
+[[providers]]
+id = "torbox"
+name = "TorBox"
+check = "https://api.torbox.app/"
+env = "TORBOX_API_KEY"
+
+[[providers]]
+id = "real-debrid"
+name = "Real-Debrid"
+check = "https://api.real-debrid.com/rest/1.0/time"
+env = "REAL_DEBRID_API_KEY"
+
+[[providers]]
+id = "cloudflare"
+name = "Cloudflare"
+check = "https://www.cloudflare.com/cdn-cgi/trace"

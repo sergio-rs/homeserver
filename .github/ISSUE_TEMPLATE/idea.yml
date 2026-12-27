@@ -1,0 +1,15 @@
+name: An idea, or a gap in the docs
+description: A module, a setting or a check you miss, or a step in the docs that is wrong or missing.
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What is missing or wrong?
+      description: For the docs, the file and the step. For an idea, what you would use it for.
+    validations:
+      required: true
+  - type: textarea
+    id: tried
+    attributes:
+      label: What you do today instead
+      description: A module of your own in local/stacks/, a line in compose.override.yaml, a command by hand.

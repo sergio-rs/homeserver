@@ -1,0 +1,37 @@
+title = "Backups"
+icon = "💾"
+group = "Looking after the server"
+tagline = "A daily copy of everything, on a second disk"
+summary = "Needs a second disk. Every day an encrypted copy of your data goes on it, so a broken disk doesn't lose it."
+env = ["BACKUP_DIR", "BACKUP_DRIVE_DIR"]
+# A restore leaves the apps' files here unencrypted, with the modes they had.
+private_dirs = ["${BACKUP_DIR}/restores"]
+urls = ["https://backup.${TS_TAILNET}"]
+
+[[paths]]
+path = "${BACKUP_DRIVE_DIR}/restic"
+type = "dir"
+hint = "the backup disk's restic folder: mount the disk (scripts/mount-disk.sh), then make backup-drive"
+
+[[paths]]
+path = "${PHOTOS_DIR}"
+type = "dir"
+hint = "Backrest backs this folder up; mount the media drive, or point PHOTOS_DIR at an empty folder"
+
+[[setup]]
+when = "prepare"
+run = "make backrest-init"
+does = "Prepare encrypted backups and their password"
+
+[[setup]]
+when = "configure"
+run = "make backup-drive"
+does = "Send backups to your second disk"
+
+# What ./homeserver panel shows for this module (docs/cli.md, "The status board").
+[[parts]]
+id = "backups"
+group = "System"
+name = "Backups"
+containers = ["backrest"]
+needs = ["network"]

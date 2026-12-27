@@ -1,0 +1,41 @@
+{
+  "addonName": "AIOStreams Homeserver",
+  "addonDescription": "Cached torrent search for the homeserver's Sonarr/Radarr (services/torznab-torrentio). Not for players.",
+  "services": [
+    {
+      "id": "torbox",
+      "enabled": true,
+      "credentials": {
+        "apiKey": "{{TORBOX_API_KEY}}"
+      }
+    },
+    {
+      "id": "realdebrid",
+      "enabled": true,
+      "credentials": {
+        "apiKey": "{{REAL_DEBRID_API_KEY}}"
+      }
+    }
+  ],
+  "presets": [],
+  "formatter": {
+    "id": "prism"
+  },
+  "excludeUncached": true,
+  "sortCriteria": {
+    "global": [
+      {
+        "key": "cached",
+        "direction": "desc"
+      },
+      {
+        "key": "resolution",
+        "direction": "desc"
+      },
+      {
+        "key": "size",
+        "direction": "desc"
+      }
+    ]
+  }
+}

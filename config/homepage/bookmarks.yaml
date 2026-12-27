@@ -1,0 +1,11 @@
+# https://gethomepage.dev/configs/bookmarks/
+# A bookmark that ends its first line with a Compose service shows only while that service is on, like a
+# tile of services.yaml: ./homeserver writes the copy Homepage reads (APPDATA_DIR/homepage/bookmarks.yaml).
+- Admin:
+    - Tailscale:
+        - href: https://login.tailscale.com/admin/machines
+          icon: tailscale.svg
+    - Real-Debrid:  # decypharr
+        - href: https://real-debrid.com/torrents
+    - TorBox:  # decypharr
+        - href: https://torbox.app/dashboard

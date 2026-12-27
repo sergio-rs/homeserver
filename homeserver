@@ -1,0 +1,3076 @@
+#!/usr/bin/env python3
+"""homeserver: install and run the homeserver by modules.
+
+Pick the modules you want (finance only, Jellyfin only, everything...), and this sets up .env,
+folders and secrets, checks the host, starts the containers and runs each module's setup steps.
+Every command takes --json for scripts and agents, and none of them asks a question unless it runs
+in a terminal. Full guide: docs/cli.md.
+"""
+import argparse
+import calendar
+import errno
+import getpass
+import json
+import os
+import re
+import runpy
+import secrets
+import shutil
+import signal
+import socket
+import sqlite3
+import subprocess
+import tempfile
+import time
+import traceback
+import urllib.error
+import urllib.parse
+import urllib.request
+import sys
+from pathlib import Path
+
+if sys.version_info < (3, 11):
+    sys.exit("homeserver needs Python 3.11 or newer. On Ubuntu 22.04: sudo apt install python3.11, then python3.11 ./homeserver")
+import tomllib
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "cli"))
+import ui  # noqa: E402
+import agents as memory  # noqa: E402
+import files  # noqa: E402
+import panel  # noqa: E402
+EXAMPLES = """\
+examples:
+  ./homeserver                              the whole server at a glance (once it's set up)
+  ./homeserver modules                      what there is, and what's on
+  ./homeserver init --modules finance       a finance-only server
+  ./homeserver init --modules media,automation+agent
+  ./homeserver doctor                       what's missing before 'up', with the fix for each
+  ./homeserver panel                        a live status panel: the host, each app, what depends on what
+  ./homeserver up                           start (or update) the enabled modules
+  ./homeserver setup                        each module's one-time configuration, after 'up'
+  ./homeserver urls                         each app's address, and how to sign in the first time
+  ./homeserver changes                      what the last updates changed, version by version
+  ./homeserver --json doctor                the same, as JSON (exit code 1 if anything fails)
+  echo "$KEY" | ./homeserver env set TORBOX_API_KEY -
+
+exit codes: 0 ok, 1 a check or step failed, 2 bad usage (unknown module, missing argument).
+"""
+
+
+class UsageError(Exception):
+    """Bad input from the caller: exit code 2."""
+
+
+def as_root():
+    return os.geteuid() == 0
+
+
+# What starts, stops or reconfigures the apps. From a second checkout of the repo (git worktree add, a clone beside
+# the one the server was installed from) these would replace the running server's containers or settings.
+LIVE_COMMANDS = {"up", "down", "setup", "update", "signup"}
+
+
+def linked_worktree():
+    return (ROOT / ".git").is_file()  # a worktree's .git is a file that points at the main checkout's
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise UsageError(f"{message} (./homeserver {self.prog.partition(' ')[2]} -h for help)".replace("  -h", " -h"))
+
+
+# ---------- .env files ----------
+
+LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
+
+
+def unquote(raw):
+    raw = raw.strip()
+    if len(raw) >= 2 and raw[0] == raw[-1] == "'":
+        return raw[1:-1]
+    if len(raw) >= 2 and raw[0] == raw[-1] == '"':
+        return re.sub(r'\\(["\\])', r"\1", raw[1:-1])
+    return re.sub(r"\s+#.*$", "", raw)
+
+
+def read_env(path, raw=False):
+    """{KEY: value} from a .env file; {} if it doesn't exist. RAW: each value as the file writes it, quotes included."""
+    values = {}
+    if path.exists():
+        for line in path.read_text().splitlines():
+            m = LINE.match(line)
+            if m:
+                values[m.group(1)] = m.group(2) if raw else unquote(m.group(2))
+    return values
+
+
+def quote(value):
+    if re.fullmatch(r"[A-Za-z0-9_./:@,+*-]*", value):
+        return value
+    if "'" not in value:
+        return f"'{value}'"
+    return '"' + re.sub(r'(["\\])', r"\\\1", value) + '"'
+
+
+def write_env(path, key, value, raw=False):
+    """Set KEY=value in place (the last uncommented line for it, the one every reader takes), or append it.
+    Keeps the rest. The file is written whole or not at all, and only its owner can read it afterwards.
+    RAW: a value from read_env's raw, written as it is."""
+    lines = path.read_text().splitlines() if path.exists() else []
+    new = f"{key}={value if raw else quote(value)}"
+    for i, line in reversed(list(enumerate(lines))):
+        m = LINE.match(line)
+        if m and m.group(1) == key:
+            lines[i] = new
+            break
+    else:
+        lines.append(new)
+    files.write_whole(path, "\n".join(lines) + "\n", 0o600)
+
+
+def expand(text, env):
+    """${VAR} from env; unset ones stay as they are, so a check can say which is missing. ${VAR:-default}
+    takes the default instead, as Compose does: for a key newer than the server's .env."""
+    return re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}",
+                  lambda m: env.get(m.group(1)) or (m.group(0) if m.group(2) is None else m.group(2)), text)
+
+
+def unresolved(text):
+    return re.findall(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", text)
+
+
+def has_data(folder):
+    """Whether an app has written in its folder: something is in it, or only the app's own user can look."""
+    try:
+        return any(Path(folder).iterdir())
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
+def was_used(spec, env):
+    """Whether the app has written what a held back secret (its "before" folders) would have to be there for."""
+    folders = [spec["before"]] if isinstance(spec["before"], str) else spec["before"]
+    return any(has_data(expand(folder, env)) for folder in folders)
+
+
+def random_value(spec):
+    kind, _, size = spec.partition(":")
+    if kind != "hex" or not size.isdigit():
+        raise ValueError(f"unknown secret format {spec!r} (expected hex:<bytes>)")
+    return secrets.token_hex(int(size))
+
+
+# ---------- modules ----------
+
+# The keys a module.toml may have, per table. A missing [[setup]] header folds a step's keys into
+# the table above it, and the step vanishes: doctor names a local module's unknown keys.
+MANIFEST_KEYS = {
+    "module": {"title", "icon", "tagline", "summary", "always", "requires", "recommends", "env", "any_env", "dirs",
+               "private_dirs", "paths", "generate", "urls", "extras", "setup", "ask", "phone", "name", "local", "group",
+               "broken", "opt_in", "parts", "providers", "signin"},
+    "paths": {"path", "type", "hint", "level"},
+    "setup": {"when", "run", "does", "optional", "interactive", "needs"},
+    "ask": {"key", "file", "choices", "options", "optional", "prompt", "label", "help", "link", "steps", "later", "example", "pattern", "secret",
+            "restart", "unless", "name", "level"},
+    "phone": {"name", "package", "also", "get", "then"},
+    "parts": panel.status.PART_KEYS,
+    "providers": panel.status.PROVIDER_KEYS,
+}
+
+
+def local_stacks(root=ROOT):
+    """The person's own modules: local/stacks/<name>/ folders with a compose.yaml (git ignores local/)."""
+    base = root / "local" / "stacks"
+    return sorted(p.name for p in base.iterdir() if (p / "compose.yaml").is_file()) if base.is_dir() else []
+
+
+def load_modules(root=ROOT):
+    """{name: manifest}: stacks/<name>/module.toml in compose.yaml's include order, then the
+    person's local/stacks/<name>/ ones (local = True; broken = why, when the file can't be read)."""
+    order = re.findall(r"^\s*-\s*stacks/([a-z0-9-]+)/compose\.yaml", (root / "compose.yaml").read_text(), re.M)
+    modules = {}
+    for name in order:
+        path = root / "stacks" / name / "module.toml"
+        manifest = tomllib.loads(path.read_text())
+        manifest["name"] = name
+        modules[name] = manifest
+    for name in local_stacks(root):
+        if name in modules:
+            continue  # doctor says so: a local module can't take a shipped module's name
+        path = root / "local" / "stacks" / name / "module.toml"
+        try:
+            manifest = tomllib.loads(path.read_text()) if path.exists() else {"broken": "it has no module.toml"}
+        except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
+            manifest = {"broken": f"its module.toml can't be read ({error})"}
+        manifest.setdefault("title", name)
+        manifest.setdefault("summary", "Your own module")
+        modules[name] = {**manifest, "name": name, "local": True}
+    return modules
+
+
+def compose_files(modules, root=ROOT):
+    """What Docker Compose reads, in order: COMPOSE_FILE once local modules exist."""
+    return (["compose.yaml"] + (["compose.override.yaml"] if (root / "compose.override.yaml").exists() else [])
+            + (["local/compose.yaml"] if any(m.get("local") for m in modules.values()) else []))
+
+
+def sync_compose(modules, env, env_path, runner, root=ROOT):
+    """local/compose.yaml includes each local module, and COMPOSE_FILE in .env lists it, so the CLI,
+    updates and a plain docker compose all see the same server. Without local modules, Compose's
+    default (compose.yaml and compose.override.yaml) is enough; COMPOSE_FILE can't be left empty."""
+    names = [n for n, m in modules.items() if m.get("local")]
+    if names:
+        text = ("# Written by ./homeserver from local/stacks/ (your own modules). Don't edit: add a module there.\n"
+                "include:\n" + "".join(f"  - local/stacks/{n}/compose.yaml\n" for n in names))
+        path = root / "local" / "compose.yaml"
+        if not path.exists() or path.read_text() != text:
+            runner.act(f"list your modules in {path.relative_to(root)}", lambda: path.write_text(text), "env")
+    value = ":".join(compose_files(modules, root))
+    if (names or env.get("COMPOSE_FILE")) and env.get("COMPOSE_FILE") != value:
+        runner.act(f"set COMPOSE_FILE={value} in {env_path.name}", lambda: write_env(env_path, "COMPOSE_FILE", value), "env")
+        env["COMPOSE_FILE"] = value
+
+
+def gone_modules(env, root=ROOT):
+    """The folders local/compose.yaml still includes after someone deleted them by hand. Docker Compose
+    then fails on every command, until sync_compose writes the list again."""
+    path = root / "local" / "compose.yaml"
+    if "local/compose.yaml" not in env.get("COMPOSE_FILE", "").split(":") or not path.is_file():
+        return []
+    return [name for name in re.findall(r"^\s*-\s*local/stacks/([^/\s]+)/compose\.yaml", path.read_text(), re.M)
+            if not (root / "local" / "stacks" / name / "compose.yaml").is_file()]
+
+
+def load_presets(root=ROOT):
+    """{name: preset} from stacks/presets.toml: starting selections for init, by name."""
+    return {p["name"]: p for p in tomllib.loads((root / "stacks/presets.toml").read_text())["preset"]}
+
+
+def profiles(env):
+    return [p.strip() for p in env.get("COMPOSE_PROFILES", "").split(",") if p.strip()]
+
+
+def enabled(modules, env):
+    """(modules on, extras on, profiles that are neither). Modules with always = true are always on."""
+    active = set(profiles(env))
+    on = [n for n, m in modules.items() if m.get("always") or n in active]
+    extras = [e for n in on for e in modules[n].get("extras", {}) if e in active]
+    known = set(modules) | {e for m in modules.values() for e in m.get("extras", {})}
+    return on, extras, sorted(active - known)
+
+
+def parse_selection(items, modules, presets=None):
+    """["media", "automation+agent", "movie-night"] -> ({modules}, {extras}). A preset's name stands
+    for its modules. Unknown names: UsageError."""
+    chosen, extras, presets = set(), set(), presets or {}
+    for item in (part for raw in items for part in raw.split(",")):
+        item = item.strip()
+        if not item:
+            continue
+        if item == "all":
+            chosen.update(n for n, m in modules.items() if not m.get("opt_in"))
+            continue
+        if item in presets and item not in modules:
+            more, more_extras = parse_selection(presets[item]["modules"], modules)
+            chosen |= more
+            extras |= more_extras
+            continue
+        name, *wanted = item.split("+")
+        if name not in modules:
+            extra_owner = [n for n, m in modules.items() if name in m.get("extras", {})]
+            if extra_owner:  # an extra on its own: "agent" means automation+agent
+                chosen.add(extra_owner[0])
+                extras.add(name)
+                continue
+            raise UsageError(f"there's no module or preset called {name!r}. Modules: {', '.join(modules)}"
+                             + (f". Presets: {', '.join(presets)}" if presets else ""))
+        chosen.add(name)
+        for extra in wanted:
+            if extra not in modules[name].get("extras", {}):
+                raise UsageError(f"{name} has no extra {extra!r}; its extras: {', '.join(modules[name].get('extras', {})) or 'none'}")
+            extras.add(extra)
+    return chosen, extras
+
+
+def with_requirements(chosen, modules):
+    """chosen plus everything it requires, recursively."""
+    result, todo = set(), list(chosen)
+    while todo:
+        name = todo.pop()
+        if name not in result:
+            result.add(name)
+            todo.extend(modules[name].get("requires", []))
+    return result
+
+
+def default_extras(names, modules):
+    """The extras of these modules that come on with them (default = true): apps of their own, which
+    can be turned off one by one."""
+    return {e for n in names for e, x in modules[n].get("extras", {}).items() if x.get("default")}
+
+
+def with_defaults(names, modules, presets=None):
+    """names plus "<module>+<extra>" for the default extras of what they turn on, for a selection that
+    didn't come from the checklist."""
+    chosen = with_requirements(parse_selection(names, modules, presets)[0], modules)
+    return list(names) + [f"{n}+{e}" for n in modules if n in chosen for e in sorted(default_extras([n], modules))]
+
+
+def new_default_apps(modules, env):
+    """Default extras of modules that are on which this server hasn't been offered yet (OFFERED_APPS
+    in .env): what an update split out of a module, or added to it, so it keeps running."""
+    on, extras, _ = enabled(modules, env)
+    offered = {p.strip() for p in env.get("OFFERED_APPS", "").split(",") if p.strip()}
+    return sorted(default_extras(on, modules) - offered - set(extras))
+
+
+def profiles_value(on, extras, unknown, modules):
+    """COMPOSE_PROFILES in a stable order: modules, their extras, then anything else that was there."""
+    ordered = [n for n in modules if n in on and not modules[n].get("always")]
+    ordered += [e for n in modules for e in modules[n].get("extras", {}) if e in extras and n in on]
+    return ",".join(ordered + list(unknown))
+
+
+# ---------- checks ----------
+
+PLACEHOLDER = re.compile(r"XXXX|/home/USER\b")
+TAILNET_FIX = "./homeserver init asks for it (or ./homeserver env set TS_TAILNET -)"
+
+
+def is_set(value):
+    """Whether a .env value is the person's own: not empty, and not .env.example's stand-in (tailXXXX.ts.net)."""
+    return bool(value) and not PLACEHOLDER.search(value)
+
+
+def tailnet(env):
+    """The tailnet's name from .env, or "" while it's empty or still .env.example's tailXXXX.ts.net."""
+    name = env.get("TS_TAILNET", "")
+    return "" if PLACEHOLDER.search(name) else name
+
+
+def addresses(urls, env):
+    """urls with ${VAR} from .env. An address on the tailnet is left out until the tailnet has a name."""
+    return [expand(u, env) for u in urls if tailnet(env) or "${TS_TAILNET}" not in u]
+
+
+def for_reading(text, env):
+    """text with ${VAR} from .env, for a person. Until the tailnet has a name, an address on it reads as
+    words, never as an address with a stand-in inside: no_addresses has the command that sets the name."""
+    if not tailnet(env):
+        text = re.sub(r"https?://[^\s,()/]*\$\{TS_TAILNET\}(?:/(?:<[^>]*>|[^\s,()<])*)?",
+                      lambda m: "the address it gets once your Tailscale network name is set" + "." * m.group(0).endswith("."), text)
+        env = {**env, "TS_TAILNET": "your Tailscale network name (not set yet)"}
+    return re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", r"<\1>", expand(text, env))  # a key not set yet reads as <KEY>, as in the docs
+
+
+def no_addresses(env):
+    """{"addresses": why no app has an address yet and the command that changes it}, or {} once the tailnet has a name."""
+    return {} if tailnet(env) else {"addresses": f"Your Tailscale network name: not set yet. {TAILNET_FIX}"}
+
+
+def unanswered(ask, env):
+    """Whether an [[ask]] still needs an answer: its key empty or an example value, its file missing
+    or empty, or none of its choices' keys set."""
+    if "choices" in ask:
+        return not any(env.get(c["key"]) for c in ask["choices"])
+    if "key" in ask:
+        return not env.get(ask["key"]) or bool(PLACEHOLDER.search(env[ask["key"]]))
+    path = Path(expand(ask["file"], env))
+    return not unresolved(str(path)) and not (path.is_file() and path.stat().st_size > 0)
+
+
+def looks_wrong(ask, value):
+    """Whether a value someone typed isn't what an [[ask]] with a pattern takes, as "My Tailnet" for a network name."""
+    return bool(value) and "pattern" in ask and not re.search(ask["pattern"], value)
+
+
+def pending_asks(modules, env):
+    """[(module, ask)] still unanswered for the enabled modules, in module order."""
+    on, _, _ = enabled(modules, env)
+    return [(n, a) for n in on for a in modules[n].get("ask", []) if unanswered(a, env)]
+
+
+def ask_save(ask, env):
+    """The commands that save an [[ask]]'s answer, each reading it on stdin: one per choice, else one."""
+    if "choices" in ask:
+        return [f"./homeserver env set {c['key']} -" for c in ask["choices"]]
+    if "key" in ask or "name" in ask:  # an answer kept in a file of its own takes env set under its name
+        return [f"./homeserver env set {ask.get('key') or ask['name']} -"]
+    return [f"(umask 077; cat > {expand(ask['file'], env)})"]
+
+
+def ask_fix(ask, env):
+    """How to answer an [[ask]] without the prompt, in words for a person."""
+    first = ask_save(ask, env)[0]
+    if "options" in ask:
+        first = first.removesuffix("-") + f"<{', '.join(o['value'] for o in ask['options'])}>"
+    return f"./homeserver init asks for it (or {first}" + "".join(f", or {c['key']}" for c in ask.get("choices", [])[1:]) + ")"
+
+
+def ask_answer(ask, env):
+    """What --json carries for an open [[ask]], beside its fix: where the answer is found, and the commands that save it."""
+    return {"help": ask_help(ask, env), "save": ask_save(ask, env), **({"values": [o["value"] for o in ask["options"]]} if "options" in ask else {})}
+
+
+def guide(ask, env):
+    """What an [[ask]] (or one of its choices) says under the question, as [(name, text)] rows: the address
+    to open, what to do there, what a right answer looks like, and what leaving it for later means."""
+    steps = ask.get("steps", [])
+    return ([("Open", for_reading(ask["link"], env))] if ask.get("link") else []) \
+        + [("" if i else "Then" if ask.get("link") else "How", step) for i, step in enumerate(steps)] \
+        + ([("Looks like", ask["example"])] if ask.get("example") else []) \
+        + ([("Later", ask["later"])] if ask.get("later") else [])
+
+
+def ask_help(ask, env):
+    """The same guidance in one paragraph, for doctor and --json: what the answer is for, then where it is found."""
+    def found(a):
+        bits = ([f"Open {for_reading(a['link'], env)}"] if a.get("link") else []) + a.get("steps", []) \
+            + ([f"It looks like {a['example']}"] if a.get("example") else [])
+        return " ".join(bit if bit.endswith(".") else f"{bit}." for bit in bits)
+
+    parts = [ask.get("help", "")] + [f"{c['name']}: {found(c)}" for c in ask.get("choices", [])] + [found(ask), ask.get("later", "")]
+    return " ".join(part for part in parts if part)
+
+
+def save_answer(target, value, env, env_path, runner):
+    """Write one answer: target is ("key", KEY) or ("file", path)."""
+    kind, where = target
+    if kind == "key":
+        runner.act(f"set {where} in {env_path.name}", lambda: write_env(env_path, where, value), "env")
+        env[where] = value
+    else:
+        def write():  # in place: a container that mounts this one file keeps the inode it started with
+            Path(where).parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(where, os.O_WRONLY | os.O_CREAT, 0o600)
+            os.fchmod(fd, 0o600)  # private before a byte of the secret is in it, a file made by hand included
+            with os.fdopen(fd, "w") as f:
+                f.truncate()
+                f.write(value)
+        runner.act(f"save {where}", write, "env")
+
+
+def ask_missing(modules, env, env_path, runner, term):
+    """init's questions: what only the person knows, in plain words. Empty answers are left for later."""
+    pending = [(n, a) for n, a in pending_asks(modules, env) if a.get("prompt", True)]
+    if not pending:
+        return
+    term.bar()
+    term.lines("A few things only you know", "bold")
+    term.lines("Leave one empty to add it later.", "muted-foreground")
+    term.bar()
+    for gap, (_, ask) in enumerate(pending):  # from the second on, an empty line of the rail before the question
+        if "choices" in ask:
+            options = [(c["key"], "", c["name"], "") for c in ask["choices"]] + [("", "", "Later", "I'll add it later")]
+            key = ui.choose(term, ask["label"], options, help_text=" ".join(filter(None, (ask.get("help"), ask.get("later")))), gap=bool(gap))
+            if not key:
+                term.mark("skip", "muted-foreground", term.s.paint(f"{ask['label']}  later", "muted-foreground"))
+                continue
+            choice = next(c for c in ask["choices"] if c["key"] == key)
+            value = ui.ask_text(term, f"{choice['name']} API key", choice.get("help", ""), "", True, None, rows=guide(choice, env), gap=bool(gap))
+            target = ("key", key)
+        elif "options" in ask:
+            options = [(o["value"], "", o["name"], o.get("help", "")) for o in ask["options"]] + [("", "", "Later", "I'll choose later")]
+            value = ui.choose(term, ask["label"], options, help_text=ask["help"], gap=bool(gap))
+            if not value:
+                term.mark("skip", "muted-foreground", term.s.paint(f"{ask['label']}  later", "muted-foreground"))
+                continue
+            term.mark("done", "success", f"{ask['label']}  " + term.s.paint(next(o["name"] for o in ask["options"] if o["value"] == value), "muted-foreground"))
+            target = ("key", ask["key"])
+        else:
+            value = ui.ask_text(term, ask["label"], ask["help"], ask.get("example", ""), ask.get("secret", False),
+                                ask.get("pattern"), rows=guide(ask, env), gap=bool(gap))
+            target = ("key", ask["key"]) if "key" in ask else ("file", expand(ask["file"], env))
+        if value:
+            save_answer(target, value, env, env_path, runner)
+    if runner.tally:
+        runner.summary()
+
+
+CHANNELS = ("releases", "beta", "main")  # UPDATE_CHANNEL: what scripts/deploy.py follows
+
+
+def channel_of(env):
+    return env.get("UPDATE_CHANNEL") if env.get("UPDATE_CHANNEL") in CHANNELS else "releases"
+
+
+def installed_version(root=None):
+    """The release this folder is on (v1.0.0-beta.2), with the commits past it when there are any
+    (v1.0.0-beta.2-3-g1a2b3c4); "unknown" in a folder that is no git checkout."""
+    r = subprocess.run(["git", "describe", "--tags", "--always"], cwd=root or ROOT, capture_output=True, text=True)
+    return r.stdout.strip() or "unknown"
+
+
+def print_version(args):
+    """--version, and --contains COMMIT: whether this folder's version includes that commit (exit 1 when
+    it doesn't, or the folder has never seen it), which is how to tell that a change is live."""
+    git = lambda *argv: subprocess.run(["git", *argv], cwd=ROOT, capture_output=True, text=True)
+    found = {"ok": True, "version": installed_version(), "commit": git("rev-parse", "HEAD").stdout.strip() or None,
+             "deployed": int(DEPLOY_STATE.stat().st_mtime) if DEPLOY_STATE.exists() else None}
+    text = f"homeserver {found['version']}"
+    if args.contains:
+        # --end-of-options: a COMMIT that starts with a dash is a name git doesn't know, never one of its options.
+        found["ok"] = found["contains"] = git("merge-base", "--is-ancestor", "--end-of-options", args.contains, "HEAD").returncode == 0
+        text += f" {'includes' if found['ok'] else 'does not include'} {args.contains}"
+    print(json.dumps(found) if args.json else text)
+    return 0 if found["ok"] else 1
+
+
+def home_packages_problems(env, root):
+    """Home Assistant's packages are local/homeassistant/, mounted read only over its packages folder
+    (stacks/home/compose.yaml). A file in that folder on the host that isn't the same as one in the repo
+    was edited by hand there, and Home Assistant doesn't read it. [(level, message, fix)]."""
+    if not env.get("APPDATA_DIR"):
+        return []
+    own = root / "local/homeassistant"
+    folder = Path(env["APPDATA_DIR"]) / "homeassistant"
+    problems = []
+    try:
+        repo = {p.name: p.read_bytes() for p in own.rglob("*.yaml")}
+        stray = sorted(str(p.relative_to(folder)) for p in (folder / "packages").rglob("*.yaml") if repo.get(p.name) != p.read_bytes())
+        config = (folder / "configuration.yaml").read_text() if repo and (folder / "configuration.yaml").exists() else None
+    except OSError:  # Home Assistant's own files (root's): nothing to compare
+        return []
+    if stray:
+        problems.append(("warn", f"Home Assistant doesn't read {', '.join(stray)} in {folder}: its packages come from "
+                         "local/homeassistant/, so a change made there by hand is lost",
+                         f"put the change in local/homeassistant/<feature>/ and open a pull request; then move the copy "
+                         f"out of {folder}/packages"))
+    if config is not None and not re.search(r"^\s*packages:\s*!include_dir_named\s+packages\s*$", config, re.M):
+        problems.append(("warn", "Home Assistant doesn't load local/homeassistant/: configuration.yaml has no packages line",
+                         f"add \"homeassistant:\" with \"  packages: !include_dir_named packages\" under it to "
+                         f"{folder}/configuration.yaml, then make restart s=homeassistant"))
+    return problems
+
+
+def home_log_problems():
+    """Home Assistant's log of the last 24 hours, or since it last started when that is more recent: the owner keeps
+    it free of ERROR lines, right after a restart too, when its sensors are still unknown. WARNING lines don't count.
+    [(level, message, fix)]."""
+    state = subprocess.run(["docker", "inspect", "-f", "{{.State.Running}} {{.State.StartedAt}}", "homeassistant"], capture_output=True, text=True)
+    running, _, started = state.stdout.strip().partition(" ")
+    if state.returncode or running != "true":
+        return []
+    day_ago = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 86400))  # StartedAt's shape, so they compare as text
+    since = max(started, day_ago)
+    logs = subprocess.run(["docker", "logs", "--since", since, "homeassistant"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    errors = re.findall(r"^(?:\x1b\[[\d;]*m)?\S+ \S+ ERROR \([^)]*\) \[([^\]]+)\] (.*?)(?:\x1b\[0m)?$", logs.stdout, re.M)
+    if not errors:
+        return []
+    logger, text = errors[0]
+    first = f"{logger}: {text}"
+    return [("warn", f"Home Assistant logged {len(errors)} error{'s' * (len(errors) > 1)} "
+             f"{'since it started' if since == started else 'in the last 24 hours'}, the first from "
+             + (first if len(first) <= 120 else first[:119] + "…"),
+             f"docker logs --since {since} homeassistant 2>&1 | grep ERROR shows them; fix what each one names, then make restart s=homeassistant")]
+
+
+def uptime_check_problems(root, get=None):
+    """The uptime checks an app answers with an error while it runs: Uptime Kuma then reports a working app as down.
+    Each check's address (config/monitoring/monitors.json, local/monitors.json) is asked the way Kuma asks it, with
+    the container's name as the host, which is what Paperless once refused. An app that doesn't answer at all is
+    Kuma's to report, not this. [(level, message, fix)]."""
+    names = subprocess.run(["docker", "ps", "--format", "{{.Names}}"], capture_output=True, text=True)
+    running = set(names.stdout.split())
+    if names.returncode or "uptime-kuma" not in running:
+        return []
+    monitors = []
+    for path in (root / "config/monitoring/monitors.json", root / "local/monitors.json"):
+        try:
+            monitors += json.loads(path.read_text())
+        except (OSError, ValueError):
+            pass
+    checks = [(m, urllib.parse.urlsplit(m["url"])) for m in monitors if isinstance(m, dict) and "$" not in m.get("url", "$")]
+    checks = [(m, url) for m, url in checks if url.scheme == "http" and url.hostname in running]
+    if not checks:
+        return []
+    listed = subprocess.run(["docker", "inspect", "-f", "{{.Name}} {{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}",
+                             *sorted({url.hostname for _, url in checks})], capture_output=True, text=True)
+    address = {line.split()[0].lstrip("/"): line.split()[1] for line in listed.stdout.splitlines() if len(line.split()) > 1}
+    problems = []
+    for monitor, url in checks:
+        if url.hostname not in address:
+            continue
+        try:
+            headers = {**json.loads(monitor.get("headers") or "{}"), "Host": url.netloc}
+        except ValueError:
+            headers = {"Host": url.netloc}
+        status = (get or uptime_status)(url._replace(netloc=f"{address[url.hostname]}:{url.port or 80}").geturl(), headers)
+        if status is not None and not 200 <= status < 300:
+            problems.append(("warn", f"The uptime check for {monitor['name']} gets a {status} from the app, so it is reported down while it works",
+                             f"the app must answer {monitor['url']} with a 2xx, asked for under that name: "
+                             f"docker exec uptime-kuma curl -si {monitor['url']} shows what it says"))
+    return problems
+
+
+def uptime_status(url, headers):
+    """The HTTP status of a GET, redirects followed as Kuma does; None when nothing answers."""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=5) as response:
+            return response.status
+    except urllib.error.HTTPError as error:
+        return error.code
+    except OSError:
+        return None
+
+
+DEPLOY_STATE = Path("/var/lib/homeserver-deploy/state.json")  # what the update timer last did (scripts/deploy.py)
+COMPOSE_MINIMUM = (2, 24)  # env_file entries with "required: false" (stacks/finance)
+
+
+def shipped_files_changed(root):
+    """What a fast-forward update would stop on: the checkout's changed files, and a module added to stacks/ instead of
+    local/stacks/. Only in the checkout the server runs from (a worktree is for changing the repo itself)."""
+    if not (root / ".git").is_dir() or not shutil.which("git"):
+        return []
+    r = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"], cwd=root, capture_output=True, text=True)
+    return [] if r.returncode else [line[3:] for line in r.stdout.splitlines()
+                                    if not line.startswith("??") or line[3:].startswith("stacks/")]
+
+
+def check(modules, env, env_path, root=ROOT, docker=True, passed=False):
+    """Problems for the enabled modules: [{level: error|warn|info, module, message, fix}].
+    With passed, also what's fine, as level ok."""
+    found = []
+
+    def add(level, module, message, fix="", ask=None, **extra):
+        """ask: the [[ask]] that is unanswered; where to find the answer and the commands that save it go along."""
+        asked = {"ask": True, **ask_answer(ask, env)} if ask else {}
+        found.append({"level": level, "module": module, "message": message, "fix": fix, **asked, **extra})
+
+    if not env_path.exists() and not env:
+        add("error", "core", f"{env_path.name} is missing", "./homeserver init")
+        return found
+    if env_path.exists() and env_path.stat().st_mode & 0o077:
+        add("warn", "core", f"Other users of this machine can read {env_path.name}, which holds your passwords and keys",
+            f"chmod 600 {env_path.name}")
+    for name in local_stacks(root):
+        m = modules.get(name, {})
+        if not m.get("local"):
+            add("error", name, f"Your module local/stacks/{name} has the name of one that comes with the server",
+                f"rename the folder: mv local/stacks/{name} local/stacks/my-{name}")
+        elif m.get("broken"):
+            add("error", name, f"Your module local/stacks/{name} can't be loaded: {m['broken']}",
+                f"./homeserver new {name} shows the layout; fix local/stacks/{name}/module.toml")
+        else:
+            wrong = sorted(set(m) - MANIFEST_KEYS["module"]) + [
+                f"[[{table}]] {key}" for table in ("paths", "setup", "ask", "phone", "parts", "providers") for entry in m.get(table, [])
+                for key in sorted(set(entry) - MANIFEST_KEYS[table])]
+            if wrong:
+                add("error", name, f"local/stacks/{name}/module.toml has keys no module has: {', '.join(wrong)}",
+                    "check the spelling, or a missing [[setup]] header (docs/cli.md, \"Your own modules\")")
+    for wrong in panel.status.read_own(root)[1]:
+        add("warn", "core", f"local/status.toml {wrong}" if wrong.startswith("can't") else f"local/status.toml: {wrong}",
+            "correct it (docs/cli.md, \"The status board\"): until then ./homeserver panel shows this instead of the board")
+    for name in gone_modules(env, root):
+        add("error", "core", f"local/stacks/{name} is gone, but local/compose.yaml still includes it, so every "
+            "docker compose command fails", "./homeserver init --no-setup (it writes that list again)")
+    on, _, unknown = enabled(modules, env)
+    for p in unknown:
+        add("warn", "core", f"COMPOSE_PROFILES has {p!r}, which is no module or extra", f"./homeserver disable {p}")
+    if not shutil.which("make"):
+        add("error", "core", "The make tool isn't installed (the setup steps use it)", "sudo apt install make")
+    if env.get("UPDATE_CHANNEL") not in CHANNELS:
+        add("warn", "core", (f"UPDATE_CHANNEL is {env['UPDATE_CHANNEL']!r}, which is no channel" if env.get("UPDATE_CHANNEL")
+                             else "UPDATE_CHANNEL isn't set") + ", so updates follow the releases",
+            "./homeserver env set UPDATE_CHANNEL releases (or beta: the betas of the next version too; "
+            "or main: every commit CI passes, unsigned)")
+    if env.get("UPDATE_CHANNEL") != "main" and not shutil.which("ssh-keygen"):
+        add("error", "core", "ssh-keygen isn't installed (it checks each release's signature, so no update installs)",
+            "sudo apt install openssh-client")
+    try:
+        refused = json.loads(DEPLOY_STATE.read_text()).get("unverified")
+    except (OSError, ValueError):
+        refused = None
+    if refused:
+        add("error", "core", f"An update was refused: {refused[:7]} on the {channel_of(env)} channel isn't a release for it signed by a key "
+            "this server trusts (config/release-signers), so it wasn't installed",
+            "wait for the next release; ./homeserver update --check looks again")
+    if docker:
+        for level, message, fix in docker_problems() + docker_api_problems():
+            add(level, "core", message, fix)
+    # A folder of the server's own that isn't there yet (photos, documents, films under DATA_DIR) is no problem:
+    # up makes it before it starts anything. One it can't make, as on a disk that isn't plugged in, is.
+    makes = {f for f in data_folders(env, root) if can_make(f)} if docker else set()
+    for name in on:
+        m = modules[name]
+        asks = m.get("ask", [])
+        by_key = {a["key"]: a for a in asks if "key" in a}
+        by_file = {expand(a["file"], env): a for a in asks if "file" in a}
+        by_group = {frozenset(c["key"] for c in a["choices"]): a for a in asks if "choices" in a}
+        for req in m.get("requires", []):
+            if req not in on:
+                add("error", name, f"needs the {req} module", f"./homeserver enable {req}")
+        for rec in m.get("recommends", []):
+            if rec not in on:
+                add("info", name, f"works better with {modules[rec]['title']}", f"./homeserver enable {rec}")
+        for key in m.get("env", []):
+            if key in by_key and unanswered(by_key[key], env):
+                add("error", name, f"{by_key[key]['label']}: not set yet", ask_fix(by_key[key], env), by_key[key])
+            elif not env.get(key):
+                add("error", name, f"{key} is empty in .env", f"./homeserver env set {key} <value> (see .env.example)")
+            elif re.search(r"XXXX|/home/USER\b", env[key]):
+                add("error", name, f"{key} is still the example value ({env[key]})", f"./homeserver env set {key} <value> (see .env.example)")
+        for ask in asks:  # a question with a default: listed, never an error
+            if ask.get("optional") and unanswered(ask, env) and not ("unless" in ask and (root / ask["unless"]).exists()):
+                if ask.get("prompt", True):
+                    add(ask.get("level", "info"), name, f"{ask['label']}: not set yet", ask_fix(ask, env), ask)
+                else:  # init never asks it, so it isn't one of init's questions still to answer
+                    add("info", name, f"{ask['label']}: not set yet", f"./homeserver env set {ask['key']} -", help=ask_help(ask, env))
+        if name == "media":
+            for message, fix in runpy.run_path(str(ROOT / "scripts/language.py"))["problems"](env):
+                add("error", name, message, fix)
+        if name == "media" and env.get("QSV_DEVICE") and not Path(env["QSV_DEVICE"]).exists():
+            add("info", name, "No Intel or AMD graphics found, so videos play without hardware help",
+                "fine on most machines; with Intel or AMD graphics, ./homeserver env set QSV_DEVICE /dev/dri/renderD128")
+        if name == "home" and env.get("HA_ZIGBEE_DEVICE") and not Path(env["HA_ZIGBEE_DEVICE"]).exists():
+            add("error", name, f"The Zigbee adapter {env['HA_ZIGBEE_DEVICE']} isn't plugged in, so Home Assistant won't start",
+                "plug it in and check its name with ls /dev/serial/by-id/, or ./homeserver env set HA_ZIGBEE_DEVICE '' to start without it")
+        if name == "home":
+            for level, message, fix in home_packages_problems(env, root):
+                add(level, name, message, fix)
+        if name == "home" and env.get("PET_FEEDER_MEALS") and not (root / "local/feeder.py").exists():
+            for level, message, fix in runpy.run_path(str(ROOT / "scripts/feeder-watch.py"))["problems"](env):
+                add(level, name, message, fix)
+        if name == "ci-runner":
+            for level, message, fix in ci_runner_problems(env):
+                add(level, name, message, fix)
+        if name == "backups" and docker and env.get("OFFSITE_REPO_URL"):
+            for level, message, fix in runpy.run_path(str(ROOT / "scripts/offsite-backup.py"))["problems"](env):
+                add(level, name, message, fix)
+        for key, ask in by_key.items():  # saved past the question, with env set or an editor
+            if looks_wrong(ask, env.get(key, "")) and not PLACEHOLDER.search(env[key]) and not any(
+                    f["module"] == name and key in f["message"] for f in found):
+                add("error", name, f"{ask['label']}: {'the value saved' if ask.get('secret') else repr(env[key])} doesn't look right"
+                    + (f" (it looks like {ask['example']})" if ask.get("example") else ""),
+                    f"./homeserver env set {key} " + ("-" if ask.get("secret") else "<value>"), help=ask_help(ask, env))
+        for group in m.get("any_env", []):
+            ask = by_group.get(frozenset(group))
+            if ask and unanswered(ask, env):
+                add("error", name, f"{ask['label']}: not set yet", ask_fix(ask, env), ask)
+            elif not any(env.get(k) for k in group):
+                add("error", name, f"none of {', '.join(group)} is set", "one of: " + ", ".join(f"./homeserver env set {k} -" for k in group))
+        for key, value in m.get("generate", {}).items():
+            if isinstance(value, str) and not env.get(key):
+                add("warn", name, f"{key} isn't generated yet", "./homeserver init (or ./homeserver up, which makes it)")
+            elif isinstance(value, dict) and not unresolved(expand(key, env)):
+                have = read_env(Path(expand(key, env)))
+                for k, spec in value.items():  # a secret init holds back once the app has data: say what that means
+                    if isinstance(spec, dict) and spec.get("tip") and not have.get(k) and was_used(spec, env):
+                        add("info", name, spec["tip"], spec.get("fix", ""))
+        for entry in m.get("paths", []):
+            path = expand(entry["path"], env)
+            if unresolved(path):
+                continue  # the empty variable is already reported
+            p = Path(path)
+            ok = p.is_dir() if entry.get("type") == "dir" else (p.is_file() and p.stat().st_size > 0)
+            if not ok and path in by_file:
+                add(entry.get("level", "error"), name, f"{by_file[path]['label']}: not set yet", ask_fix(by_file[path], env), by_file[path])
+            elif not ok and path not in makes:
+                add(entry.get("level", "error"), name, f"{path} is missing", entry.get("hint", ""),
+                    **({"path": path} if entry.get("type") == "dir" else {}))
+    if docker and shutil.which("docker"):
+        r = subprocess.run(["docker", "compose", "config", "--format", "json"], cwd=root, capture_output=True, text=True)
+        if not r.returncode:
+            config = json.loads(r.stdout)
+            missing_mounts(config, modules, env, add, makes)
+            for module, message, fix in taken(config, modules):
+                add("error", module, message, fix)
+            for message, fix in too_small(config, env):
+                add("warn", "core", message, fix)
+            for message, fix in downloads_room(config, env):
+                add("warn", "reading", message, fix)
+        elif not any(f["level"] == "error" for f in found):  # with other errors it may only be their echo
+            add("error", "core", "docker compose config fails: " + r.stderr.strip().splitlines()[-1], "docker compose config")
+        if "home" in on:
+            for level, message, fix in home_log_problems():
+                add(level, "home", message, fix)
+        if "ops" in on:
+            for level, message, fix in uptime_check_problems(root):
+                add(level, "ops", message, fix)
+        key = expand("${APPDATA_DIR}/tsdproxy/authkey", env)
+        if key_refused(key):
+            add("error", "core", "Tailscale refused the key your apps join with (mistyped, expired or revoked), so no address opens",
+                "make a new key at https://login.tailscale.com/admin/settings/keys, save it with "
+                "./homeserver env set TS_AUTHKEY -, then ./homeserver up")
+        proxied, sidecars, status = tailnet_names()
+        renamed = renamed_addresses([*proxied, *sidecars], status)
+        if renamed:
+            # An app forgets the name it was given once its Tailscale state is gone, and asks again.
+            own = [name for name, _ in renamed if name in proxied]
+            steps = [f"sudo find {expand('${APPDATA_DIR}', env)}/{sidecars[name]} -mindepth 1 -delete && docker restart {sidecars[name]}"
+                     for name, _ in renamed if name in sidecars]
+            if own:
+                steps.insert(0, "sudo rm -r " + expand("${APPDATA_DIR}/tsdproxy/data/default/", env)
+                             + (own[0] if len(own) == 1 else "{" + ",".join(own) + "}") + " && docker restart tsdproxy")
+            add("error", "core", f"Tailscale gave {len(renamed)} of your apps another name ({', '.join(new for _, new in renamed)}), "
+                "because your network already has machines with their names, so those addresses don't open",
+                "remove the old machines with those names at https://login.tailscale.com/admin/machines, then "
+                + " && ".join(steps))
+        log = proxy_log(key)
+        waiting = certificates_waiting(log)
+        if waiting:
+            add("warn", "core", f"{len(waiting)} of your addresses {'is' if len(waiting) == 1 else 'are'} still waiting for "
+                f"{'its' if len(waiting) == 1 else 'their'} HTTPS certificate and won't open yet: {', '.join(waiting)}",
+                "nothing to fix: Let's Encrypt gives one internet connection 10 new certificates every 3 hours, "
+                "so with more apps the rest get theirs later; open the address again then")
+        if "you must enable HTTPS" in log:
+            add("error", "core", "Your Tailscale network has HTTPS certificates turned off, so no address opens",
+                "open https://login.tailscale.com/admin/dns and click Enable HTTPS (under HTTPS Certificates), "
+                "then docker restart tsdproxy")
+    for name in on:
+        if not any(f["module"] == name and f["level"] in ("error", "warn") for f in found):
+            add("ok", name, "ready")
+    return found if passed else [f for f in found if f["level"] != "ok"]
+
+
+def docker_problems():
+    """[(level, message, fix)] for a host where Docker or Compose is missing, too old, stopped or not this user's to use."""
+    if not shutil.which("docker"):
+        return [("error", "Docker isn't installed", "sudo scripts/bootstrap-host.sh (Debian 13), or https://docs.docker.com/engine/install/")]
+    compose = subprocess.run(["docker", "compose", "version"], capture_output=True, text=True)
+    if compose.returncode:
+        return [("error", "Docker Compose v2 isn't available", "install the docker-compose-plugin package")]
+    found = []
+    version = re.search(r"version v?(\d+)\.(\d+)", compose.stdout)
+    if version and tuple(map(int, version.groups())) < COMPOSE_MINIMUM:
+        found.append(("error", f"Docker Compose {version[1]}.{version[2]} is too old: the server's files need "
+                      f"{'.'.join(map(str, COMPOSE_MINIMUM))} or newer", "sudo apt install --only-upgrade docker-compose-plugin "
+                      "(or https://docs.docker.com/compose/install/linux/)"))
+    info = subprocess.run(["docker", "info"], capture_output=True, text=True)
+    if "permission denied" in info.stderr:
+        found.append(("error", "You can't use Docker yet", "sudo usermod -aG docker $USER, then log out and back in"))
+    elif info.returncode:
+        found.append(("error", "Docker is installed but not running", "sudo systemctl start docker"))
+    return found
+
+
+def unit_active(unit):
+    """Whether systemd has UNIT active; None when the unit says nothing about the rules: no systemd runs here, there
+    is no such unit (they are loaded another way), or it is enabled but hasn't started since the boot (an earlier
+    scripts/docker-api-firewall.sh loaded the rules itself and left the unit for the next boot)."""
+    if not shutil.which("systemctl"):
+        return None
+    shown = subprocess.run(["systemctl", "show", "-p", "LoadState,ActiveState,UnitFileState,InactiveExitTimestampMonotonic", unit],
+                           capture_output=True, text=True).stdout
+    state = dict(line.split("=", 1) for line in shown.splitlines() if "=" in line)
+    if state.get("ActiveState") == "active":
+        return True
+    if state.get("LoadState", "not-found") == "not-found" or (
+            state.get("ActiveState") == "inactive" and state.get("UnitFileState") == "enabled"
+            and state.get("InactiveExitTimestampMonotonic") == "0"):
+        return None
+    return False
+
+
+def rule_state(rule, file, unit, active=unit_active):
+    """Where a firewall RULE stands: "missing" from FILE, or in it and "loaded", "not loaded" or "unknown". Only
+    root can list what the kernel holds, so this asks for the systemd UNIT that loads FILE: it is active once nft
+    took the whole file. On Debian the network watch, which is root, looks at the loaded rules every minute and
+    restarts the unit when they are gone, so it doesn't stay active without them."""
+    if not (file.is_file() and rule in file.read_text()):
+        return "missing"
+    return {True: "loaded", False: "not loaded", None: "unknown"}[active(unit)]
+
+
+RELOAD_FIREWALL = "sudo systemctl restart homeserver-firewall (if that fails, sudo journalctl -u homeserver-firewall says why)"
+
+
+def ci_runner_problems(env, urlopen=urllib.request.urlopen, firewall=Path("/etc/homeserver-firewall.nft"), active=unit_active):
+    """[(level, message, fix)] for the ci-runner module: a repository GitHub doesn't tell the module's
+    token is private, and a host where the firewall rule that keeps jobs off the home network isn't loaded."""
+    found = []
+    reach = "CI jobs could reach your home network, your tailnet and this server: the firewall rule for them"
+    rule = rule_state('iifname "hs-ci*" ip daddr', firewall, "homeserver-firewall.service", active)
+    if rule == "missing":
+        found.append(("error", f"{reach} is missing",
+                      "sudo scripts/bootstrap-host.sh (Debian 13); on another system, docs/runbook.md \"CI runner\" has the rule"))
+    elif rule == "not loaded":
+        found.append(("error", f"{reach} isn't loaded", RELOAD_FIREWALL))
+    elif rule == "unknown":
+        found.append(("warn", f"{reach} may not be loaded: no systemd unit here says so, and only root can look",
+                      "sudo nft list table inet homeserver shows it; sudo nft -f /etc/homeserver-firewall.nft loads it"))
+    token = env.get("CI_RUNNER_TOKEN", "")
+    keys = ["CI_RUNNER_REPO"] + ["CI_RUNNER_2_REPO"] * ("second-repo" in profiles(env))
+    for key in keys:
+        repo = env.get(key, "")
+        fix = f"a private repository's owner/name: ./homeserver env set {key} <owner/name>"
+        if not repo and key == "CI_RUNNER_2_REPO":
+            found.append(("error", f"{key} is empty in .env", fix))
+        if not repo or not token:
+            continue  # the empty first repository and token are already reported
+        if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+", repo):
+            found.append(("error", f"{key} is {repo!r}, which is no owner/name", fix))
+            continue
+        request = urllib.request.Request(f"https://api.github.com/repos/{repo}", headers={
+            "Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json", "User-Agent": "homeserver"})
+        try:
+            with urlopen(request, timeout=5) as response:
+                private = json.load(response).get("private")
+        except urllib.error.HTTPError as error:
+            error.close()
+            if error.code == 401:
+                found.append(("error", "GitHub rejects the CI runner's token: it is wrong or it has expired",
+                              "make a new one (docs/runbook.md \"CI runner\"), then ./homeserver env set CI_RUNNER_TOKEN -"))
+                break
+            found.append(("error", f"GitHub shows no repository {repo} to the CI runner's token: the name is wrong, or the token isn't for it",
+                          fix + ", or a token for it: ./homeserver env set CI_RUNNER_TOKEN -") if error.code == 404
+                         else ("warn", f"Couldn't check that {repo} is a private repository: GitHub answered {error.code}",
+                               f"look at https://github.com/{repo}/settings, then run ./homeserver doctor again"))
+        except (OSError, ValueError, AttributeError) as error:  # no network, a timeout, or an answer that isn't a JSON object
+            found.append(("warn", f"Couldn't check that {repo} is a private repository: GitHub didn't answer ({error})",
+                          "run ./homeserver doctor again once api.github.com is reachable; the runner doesn't start before GitHub confirms it"))
+        else:
+            if private is not True:
+                found.append(("error", f"{repo} is a public repository: a stranger's pull request could run code on this server. "
+                              "The CI runner is for private repositories only",
+                              fix + ", or ./homeserver disable ci-runner"))
+    return found
+
+
+def docker_api_problems(firewall=Path("/etc/homeserver-firewall.nft"), own=Path("/etc/homeserver-docker-api.nft"), nft=None,
+                        active=unit_active):
+    """[(level, message, fix)] for the Docker API proxy TSDProxy and Beszel read (stacks/core,
+    127.0.0.1:2375): a host where the firewall rule that keeps the machine's other users off it isn't loaded.
+    bootstrap-host.sh writes the rule in its firewall file, scripts/docker-api-firewall.sh in a file of its own."""
+    rules = [rule_state("tcp dport 2375 meta skuid", file, unit, active)
+             for file, unit in ((firewall, "homeserver-firewall.service"), (own, "homeserver-docker-api.service"))]
+    if "loaded" in rules:
+        return []
+    message = ("Every user and program on this server can read each app's settings, passwords included, "
+               "through the read-only Docker API on port 2375")
+    if not (nft or shutil.which("nft") or shutil.which("nft", path="/usr/sbin:/sbin")):
+        return [("info", f"{message}. The firewall rule for it needs nftables, which this system doesn't have",
+                 "it matters when other people or programs you don't trust use this machine: then install the nftables "
+                 "package and run sudo scripts/docker-api-firewall.sh")]
+    if "unknown" in rules:
+        return [("info", f"{message}, unless the firewall rule for it is loaded: no systemd unit here says so, and only root can look",
+                 "sudo nft list ruleset shows it (tcp dport 2375); sudo scripts/docker-api-firewall.sh loads it")]
+    state = "isn't loaded" if "not loaded" in rules else "is missing"
+    return [("warn", f"{message}: the firewall rule for it {state}",
+             RELOAD_FIREWALL if rules[0] == "not loaded" else "sudo scripts/docker-api-firewall.sh")]
+
+
+def module_of(service, modules):
+    """The module a Compose service belongs to: the one its profile names, an extra's module, or core."""
+    return next((p for p in service.get("profiles", []) if p in modules), None) or next(
+        (n for n, m in modules.items() for p in service.get("profiles", []) if p in m.get("extras", {})), "core")
+
+
+def port_taken(host, port, protocol):
+    """Whether something on this machine already listens on the port, so Docker couldn't publish it."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM if protocol == "udp" else socket.SOCK_STREAM) as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            probe.bind((host, port))
+        except OSError as error:
+            return error.errno == errno.EADDRINUSE
+    return False
+
+
+def taken(config, modules, containers=None, port_taken=port_taken):
+    """[(module, message, fix)] for what up would fail on with Docker's own words: a container name this server
+    uses that another container on the machine has (the names are fixed), and a port it publishes that another
+    program listens on. This server's own containers, by their Compose project, don't count."""
+    if containers is None:
+        r = subprocess.run(["docker", "ps", "-a", "--format", '{{.Names}}\t{{.Label "com.docker.compose.project"}}\t{{.State}}'],
+                           capture_output=True, text=True)
+        containers = [line.split("\t") for line in r.stdout.splitlines() if line.count("\t") == 2]
+    others = {name for name, project, _ in containers if project != config.get("name")}
+    running = {name for name, project, state in containers if project == config.get("name") and state == "running"}
+    found = []
+    for name, service in config.get("services", {}).items():
+        container, module = service.get("container_name", name), module_of(service, modules)
+        if container in others:
+            found.append((module, f"A container called {container} already exists on this machine and isn't this server's, so this "
+                          f"server's {container} can't start", f"remove the other one (docker rm -f {container}), or keep it under "
+                          f"another name (docker rename {container} {container}-old)"))
+        for port in service.get("ports", []) if container not in running else []:
+            if not str(port.get("published", "")).isdigit():  # a range, or a port Docker picks: nothing to name
+                continue
+            number, protocol = int(port["published"]), port.get("protocol", "tcp")
+            if port_taken(port.get("host_ip", "0.0.0.0"), number, protocol):
+                found.append((module, f"Port {number} on this machine is taken by another program, and {container} needs it",
+                              f"stop that program (sudo ss -lntup 'sport = :{number}' names it), or give {name} another port in "
+                              "compose.override.yaml (docs/cli.md, \"Your own modules\")"))
+    return found
+
+
+def too_small(config, env, memory=None, free=None):
+    """[(message, fix)] for a machine clearly too small for what is on: less memory than a third of what the
+    apps' limits add up to (the limits are ceilings, and the README's sizes sit above that third), or under 5 GB
+    free where the apps keep their data."""
+    found = []
+    memory = memory if memory is not None else meminfo().get("memory", {}).get("total", 0)
+    limits = sum(int(s.get("mem_limit") or 0) for s in config.get("services", {}).values())
+    if memory and memory * 3 < limits:
+        found.append((f"This machine has {size(memory)} of memory, and the apps that are on may use up to {size(limits)} between "
+                      "them: it will run short when several are busy",
+                      "turn off what you need least (./homeserver modules lists what is on, ./homeserver disable <module> turns one off)"))
+    folder = Path(env.get("APPDATA_DIR") or "/")
+    while not folder.exists() and folder != folder.parent:
+        folder = folder.parent
+    free = free if free is not None else shutil.disk_usage(folder).free
+    if env.get("APPDATA_DIR") and free < 5 * 2**30:
+        found.append((f"Only {size(free)} free on the disk that holds {env['APPDATA_DIR']}, where the apps keep their data",
+                      "free some space there, or move the folder to a bigger disk and name it: ./homeserver env set APPDATA_DIR <folder>"))
+    return found
+
+
+def downloads_room(config, env, free=None):
+    """[(message, fix)] when Shelfmark or Suwayomi run and the disk they download to has under 50 GB free: they
+    have no limit of their own, and on a server whose library shares the system disk a full one stops everything."""
+    services = config.get("services", {})
+    downloads = [v.get("source") for v in services.get("suwayomi", {}).get("volumes", []) if v.get("target", "").endswith("/downloads")]
+    folders = [env.get("BOOKS_DIR") if "shelfmark" in services else None, *downloads]
+    found = []
+    for folder in dict.fromkeys(f for f in folders if f):
+        path = Path(folder)
+        while not path.exists() and path != path.parent:
+            path = path.parent
+        room = free if free is not None else shutil.disk_usage(path).free
+        if room < 50 * 2**30:
+            found.append((f"Only {size(room)} free on the disk that holds {folder}, where Shelfmark and Suwayomi download",
+                          "free some space before asking for more books or chapters, or stop them: docker stop shelfmark suwayomi"))
+            break
+    return found
+
+
+def key_refused(key):
+    """Whether Tailscale refused the key that KEY holds now."""
+    return "invalid key" in proxy_log(key)
+
+
+def tailnet_names():
+    """(the names the proxy asks Tailscale for, {name: container} for the apps that join by themselves
+    (TS_HOSTNAME), what `tailscale status --json` says), or ([], {}, {}) when one can't be read (no
+    Tailscale on the host, or it isn't signed in)."""
+    def run(*cmd):
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=10).stdout
+    try:
+        proxied = run("docker", "ps", "--filter", "label=tsdproxy.name", "--format", '{{.Label "tsdproxy.name"}}').split()
+        sidecars = {}
+        for container in run("docker", "ps", "--filter", "name=-tailscale", "--format", "{{.Names}}").split():
+            for line in run("docker", "inspect", "-f", "{{range .Config.Env}}{{println .}}{{end}}", container).splitlines():
+                if line.startswith("TS_HOSTNAME="):
+                    sidecars[line.split("=", 1)[1]] = container
+        return proxied, sidecars, json.loads(run("tailscale", "status", "--json"))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return [], {}, {}
+
+
+def renamed_addresses(apps, status):
+    """[(the name an app asked for, the name it got)] for the apps Tailscale numbered (jellyfin-1): a
+    machine with that name was already in the network, often this server before a reinstall, and the
+    address the app is known by leads to that old machine."""
+    found = []
+    for peer in (status.get("Peer") or {}).values():
+        asked, got = peer.get("HostName", ""), (peer.get("DNSName") or "").split(".")[0]
+        if peer.get("Online") and asked in apps and re.fullmatch(re.escape(asked) + r"-\d+", got):
+            found.append((asked, got))
+    return sorted(found)
+
+
+def certificates_waiting(log):
+    """The addresses whose newest word in the proxy's log is a certificate that didn't come: each app is
+    a Tailscale machine of its own and registers with Let's Encrypt, which takes 10 new registrations
+    from one IP address in 3 hours. Tailscale tries again whenever the address is opened."""
+    waiting = {}
+    for line in re.sub(r"\x1b\[[0-9;]*m", "", log).splitlines():
+        if got := re.search(r"TLS certificate generated.*Hostname=([\w-]+)|\bINF request\b.* host=([\w-]+)\..*port=443/https", line):
+            waiting[got[1] or got[2]] = False  # the proxy doesn't always say a certificate came; an answered request does
+        elif late := re.search(r"localapi/v0/cert/([\w-]+)\.[^\"]*\": context deadline exceeded", line):
+            waiting[late[1]] = True
+    return sorted(name for name, late in waiting.items() if late)
+
+
+def proxy_log(key):
+    """What the proxy logged since it read the Tailscale key that KEY holds now, "" when it doesn't run
+    or hasn't read it. With a refused key, or a network without HTTPS certificates, the proxy stays up
+    and healthy with no address, and says so only in its log."""
+    state = subprocess.run(["docker", "inspect", "-f", "{{.State.Running}} {{.State.StartedAt}}", "tsdproxy"], capture_output=True, text=True)
+    running, _, started = state.stdout.strip().partition(" ")
+    if state.returncode or running != "true" or not Path(key).is_file():
+        return ""
+    if calendar.timegm(time.strptime(started[:19], "%Y-%m-%dT%H:%M:%S")) < Path(key).stat().st_mtime:
+        return ""  # a key saved since: the next up restarts the proxy to read it
+    logs = subprocess.run(["docker", "logs", "--since", started, "tsdproxy"], capture_output=True, text=True)
+    return logs.stdout + logs.stderr
+
+
+def missing_mounts(config, modules, env, add, makes=()):
+    """The folders Compose refuses to create (create_host_path: false) that don't exist: up would fail
+    on each. Read from the resolved config, so every stack's mounts count, not only the manifests'."""
+    seen = set()
+    for service in config.get("services", {}).values():
+        module = module_of(service, modules)
+        for v in service.get("volumes", []):
+            source = v.get("source", "")
+            if v.get("type") != "bind" or v.get("bind", {}).get("create_host_path", True) or source in seen or source in makes:
+                continue
+            seen.add(source)
+            if not Path(source).exists():
+                keys = [k for k, val in env.items() if val and source.startswith(val.rstrip("/"))]
+                key = max(keys, key=lambda k: len(env[k]), default=None)
+                fix = f"plug in or mount that disk, or put a folder you have in .env: ./homeserver env set {key} <folder>" if key \
+                    else f"plug in or mount that disk, or create the folder: mkdir -p {source}"
+                add("error", module, f"The folder {source} doesn't exist", fix, path=source)
+
+
+def missing_under(folder, created_by_docker, root=ROOT):
+    """The paths under folder that the enabled services mount and that don't exist yet, among those
+    Docker would create itself (create_host_path, Compose's default) or those it refuses to."""
+    folder = folder.rstrip("/")
+    if not folder or not shutil.which("docker"):
+        return []
+    r = subprocess.run(["docker", "compose", "config", "--format", "json"], cwd=root, capture_output=True, text=True)
+    try:
+        services = json.loads(r.stdout).get("services", {}) if not r.returncode else {}
+    except ValueError:
+        return []
+    sources = {v.get("source", "") for s in services.values() for v in s.get("volumes", [])
+               if v.get("type") == "bind" and v.get("bind", {}).get("create_host_path", True) == created_by_docker}
+    return sorted(s for s in sources if s.startswith(folder + "/") and not Path(s).exists())
+
+
+def app_folders(env, root=ROOT):
+    """The folders under APPDATA_DIR that services mount and that don't exist yet. Docker would make
+    them owned by root, and an app that runs as PUID (Jellyfin) then can't write its own config.
+    The same under DATA_DIR, the folder init chose: Backups mounts the library, and in one root made
+    nobody could make the films' folders once Movies & series is turned on."""
+    return sorted({*missing_under(env.get("APPDATA_DIR", ""), True, root), *missing_under(env.get("DATA_DIR", ""), True, root)})
+
+
+def data_folders(env, root=ROOT):
+    """The missing folders for films, music and the like under DATA_DIR, the folder init chose: this
+    server's own, so it makes them. A server set up before init asked has no DATA_DIR, and neither has
+    a folder pointed elsewhere: there a missing one is a disk that isn't plugged in, never to be made.
+    Nor is what lies in APPDATA_DIR (files the server writes itself) or on the backup disk."""
+    kept = [env[k].rstrip("/") for k in ("APPDATA_DIR", "BACKUP_DRIVE_DIR") if env.get(k)]
+    return [f for f in missing_under(env.get("DATA_DIR", ""), False, root) if not any(f == k or f.startswith(k + "/") for k in kept)]
+
+
+def can_make(path):
+    """Whether this user can make the folder PATH: the nearest folder above it that exists takes new ones. The
+    locked, empty mount point of a disk that isn't plugged in (scripts/mount-disk.sh) doesn't, nor does root's."""
+    path = Path(path)
+    while not path.exists():
+        path = path.parent
+    return os.access(path, os.W_OK | os.X_OK)
+
+
+def held_back(unmade, root=ROOT):
+    """{service: the folder it can't start without}, for up --force: a service that mounts a folder which isn't
+    there and which Compose won't make (create_host_path: false) or up couldn't (UNMADE), and each service that
+    depends on one. Docker Compose starts nothing at all while one of them is in what it is asked to start."""
+    r = subprocess.run(["docker", "compose", "config", "--format", "json"], cwd=root, capture_output=True, text=True)
+    services = json.loads(r.stdout).get("services", {}) if not r.returncode else {}
+    held = {}
+    for name, service in services.items():
+        for v in service.get("volumes", []):
+            source = v.get("source", "")
+            if v.get("type") == "bind" and not Path(source).exists() and (
+                    source in unmade or not v.get("bind", {}).get("create_host_path", True)):
+                held.setdefault(name, source)
+    while True:
+        more = {name: held[dep] for name, service in services.items() if name not in held
+                for dep in service.get("depends_on", {}) if dep in held}
+        if not more:
+            return held, [name for name in services if name not in held]
+        held.update(more)
+
+
+def default_data_dir(srv=Path("/srv")):
+    """/srv, where .env.example keeps every folder, when this user can make them there (after
+    bootstrap gave them /srv, or as its owner), and a folder in the home directory otherwise."""
+    return str(srv) if all(can_make(srv / name) for name in ("appdata", "media", "library")) else str(Path.home() / "homeserver-data")
+
+
+# ---------- actions ----------
+
+class Runner:
+    """Runs (or, with --dry-run, only lists) what a command does, and shows it on the UI stream."""
+
+    def __init__(self, dry_run=False, term=None):
+        self.dry_run, self.ui, self.done = dry_run, term or ui.Term(ui.Style(), sys.stderr), []
+        self.tally = {}  # kind: count, shown as one line by summary()
+
+    def say(self, text):
+        self.ui.note(text)
+
+    def skip(self, text, reason):
+        self.ui.mark("skip", "muted-foreground", self.ui.s.paint(f"{text}  {self.ui.s.g('dot')} {reason}", "muted-foreground"))
+
+    def act(self, description, fn=None, kind=None):
+        self.done.append(description)
+        if kind and not self.ui.verbose:
+            self.tally[kind] = self.tally.get(kind, 0) + 1
+        else:
+            self.ui.act(("would " if self.dry_run else "") + description)
+        if fn and not self.dry_run:
+            fn()
+
+    def summary(self, nothing="Nothing to change"):
+        """The grouped actions as one line: "5 folders created · 3 secrets generated"."""
+        if not self.tally:
+            self.ui.mark("ok", "success", self.ui.s.paint(nothing, "muted-foreground"))
+            return
+        words = {"env": ("setting saved", "settings saved"), "folder": ("folder created", "folders created"),
+                 "secret": ("secret generated", "secrets generated"),
+                 "dashboard": ("dashboard updated", "dashboard updated")}
+        self.tally.pop("folder-private", None)
+        parts = [f"{n} {words[k][n != 1]}" for k, n in self.tally.items()]
+        lead = "Would do: " if self.dry_run else ""
+        self.ui.mark("ok", "success", lead + f" {self.ui.s.g('dot')} ".join(parts))
+        self.tally = {}
+
+    def run(self, cmd, check=True, interactive=False, label=None):
+        text = " ".join(cmd)
+        self.done.append(text)
+        if self.dry_run:
+            self.ui.act(f"would run {text}")
+            return 0
+        if interactive:
+            code = self.attached(cmd, label or text)
+        else:
+            with self.ui.step(label or text) as step:
+                code = step.follow(cmd, ROOT)
+        if check and code:
+            raise RuntimeError(f"{text} failed (exit {code})")
+        return code
+
+    def attached(self, cmd, label):
+        """A step that asks for input: the terminal stays its own, so no spinner. stdout stays free for --json."""
+        self.ui.mark("active", "primary", label)
+        code = subprocess.run(cmd, cwd=ROOT, stdout=sys.stderr).returncode
+        self.ui.mark(*(("fail", "destructive", f"{label}  (exit {code})") if code else ("ok", "success", label)))
+        return code
+
+
+def prepare_files(modules, env, env_path, runner):
+    """Folders and generated secrets for the enabled modules. Never changes a value that's set."""
+    sync_compose(modules, env, env_path, runner)
+    on, _, _ = enabled(modules, env)
+    for name in on:
+        m = modules[name]
+        for d in m.get("dirs", []) + m.get("private_dirs", []):
+            path = expand(d, env)
+            if unresolved(path):
+                continue
+            path = str(ROOT / path)  # a folder of the clone's (local/homeassistant) wherever this runs from
+            if not Path(path).is_dir():
+                runner.act(f"create {path}", lambda p=path: Path(p).mkdir(parents=True, exist_ok=True), "folder")
+        for d in m.get("private_dirs", []):
+            path = expand(d, env)
+            if not unresolved(path) and (runner.dry_run or Path(path).is_dir()) and (
+                    not Path(path).exists() or Path(path).stat().st_mode & 0o077):
+                if Path(path).exists() and os.geteuid() not in (0, Path(path).stat().st_uid):
+                    runner.skip(f"chmod 700 {path}", "other users of this machine can read it, and it isn't yours to close: "
+                                                    f"sudo chown $(id -u):$(id -g) {path}")
+                    continue
+                runner.act(f"chmod 700 {path}", lambda p=path: Path(p).chmod(0o700), "folder-private")
+        for key, spec in m.get("generate", {}).items():
+            if isinstance(spec, str):
+                if not env.get(key):
+                    value = random_value(spec)
+                    runner.act(f"generate {key} in {env_path.name}", lambda k=key, v=value: write_env(env_path, k, v), "secret")
+                    env[key] = value
+            else:  # a separate secrets file: {path: {KEY: spec}}
+                path = expand(key, env)
+                if unresolved(path):
+                    continue
+                existing = read_env(Path(path))
+                for k, s in spec.items():
+                    if isinstance(s, dict) and "copy" in s:  # {copy}: the same secret, for a service that may have no other
+                        # As it is written there: Compose reads quotes, comments and "$" its own way, and must read both alike.
+                        value = read_env(Path(expand(s["copy"], env)), raw=True).get(k)
+                        if value and read_env(Path(path), raw=True).get(k) != value:
+                            runner.act(f"copy {k} to {path}", lambda p=path, k=k, v=value: write_env(Path(p), k, v, raw=True), "secret")
+                        continue
+                    if isinstance(s, dict):  # {format, before, tip, fix}: a secret made only while the app has no data
+                        if was_used(s, env):
+                            continue  # what it wrote without the secret would no longer be read with it
+                        s = s["format"]
+                    if not existing.get(k):
+                        runner.act(f"generate {k} in {path}", lambda p=path, k=k, v=random_value(s): write_env(Path(p), k, v), "secret")
+    for folder in data_folders(env) if not runner.dry_run else []:
+        try:
+            Path(folder).mkdir(parents=True, exist_ok=True)
+        except OSError:
+            # The locked, empty mount point of a disk that isn't plugged in (scripts/mount-disk.sh), or
+            # a folder that is someone else's. Only the apps that use it wait for it: doctor names the
+            # folder as missing, and the rest of the server starts and updates.
+            runner.skip(f"create {folder}", "I can't write there. A disk that isn't plugged in? ./homeserver doctor says more")
+            continue
+        runner.act(f"create {folder}", kind="folder")
+    if "core" in on and shutil.which("docker"):
+        homepage_config(env, runner)
+
+
+def homepage_tiles(text, services):
+    """config/homepage/services.yaml (or bookmarks.yaml) with only the tiles whose service (the "# name"
+    on a tile's first line) is in services, and without groups left empty. Untagged tiles stay."""
+    groups, out = [], []
+    for line in text.splitlines(keepends=True):
+        if line.startswith("- "):
+            groups.append([line])
+        elif groups and line.startswith("    - "):
+            tag = line.partition("#")[2].strip()
+            groups[-1].append([line, not tag or tag in services])
+        elif groups and len(groups[-1]) > 1:
+            groups[-1][-1][0] += line
+        elif groups:
+            groups[-1][0] += line
+        else:
+            out.append(line)
+    for head, *tiles in groups:
+        kept = [body for body, on in tiles if on]
+        if kept:
+            out += [head, *kept]
+    return "".join(out)
+
+
+def services_on(root=ROOT):
+    """The Compose services of the modules that are on, or none where Docker can't say."""
+    r = subprocess.run(["docker", "compose", "config", "--services"], cwd=root, capture_output=True, text=True) if shutil.which("docker") else None
+    return set(r.stdout.split()) if r and not r.returncode else set()
+
+
+def stale_services(root=ROOT, run=subprocess.run):
+    """The running services whose container was made from another Compose definition than today's, .env's
+    values included: Compose keeps the hash of the one it used as a label. None where Docker can't say."""
+    if not shutil.which("docker"):
+        return []
+    pairs = lambda r: dict(line.split() for line in r.stdout.splitlines() if len(line.split()) == 2) if not r.returncode else {}
+    now = pairs(run(["docker", "compose", "config", "--hash", "*"], cwd=root, capture_output=True, text=True))
+    made = pairs(run(["docker", "compose", "ps", "--format", '{{.Service}} {{.Label "com.docker.compose.config-hash"}}'],
+                     cwd=root, capture_output=True, text=True))
+    return sorted(name for name in made if name in now and made[name] != now[name])
+
+
+def homepage_config(env, runner, root=ROOT):
+    """Write the dashboard's tiles and bookmarks for the services that are on, where Homepage reads them."""
+    appdata = env.get("APPDATA_DIR", "").rstrip("/")
+    r = subprocess.run(["docker", "compose", "config", "--services"], cwd=root, capture_output=True, text=True)
+    if not appdata or r.returncode:
+        return
+    for name in ("services.yaml", "bookmarks.yaml"):
+        path = Path(appdata) / "homepage" / name
+        text = homepage_tiles((root / "config/homepage" / name).read_text(), set(r.stdout.split()))
+        if not path.exists() or path.read_text() != text:
+            def write(path=path, text=text):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+            runner.act(f"write {path}", write, "dashboard")
+
+
+def network(runner):
+    if runner.dry_run or subprocess.run(["docker", "network", "inspect", "proxy"], capture_output=True).returncode:
+        runner.run(["docker", "network", "create", "proxy"], check=False, label="Docker network")
+
+
+def setup_steps(modules, env, names=None, phase=None, include_optional=False, can_ask=False):
+    """The setup steps to run, in module order: [{module, when, run, does, skip?}]."""
+    on, _, _ = enabled(modules, env)
+    for n in names or []:
+        if n not in modules:
+            raise UsageError(f"unknown module {n!r}; modules: {', '.join(modules)}")
+    steps = []
+    for name in (n for n in modules if n in on and (not names or n in names)):
+        # An account the module can't work without (any_env) and nobody saved yet: up --force started
+        # the apps anyway, and connecting them to each other would only fail on it.
+        account = next((ask["label"][:1].lower() + ask["label"][1:]
+                        for group in modules[name].get("any_env", []) if not any(env.get(k) for k in group)
+                        for ask in modules[name].get("ask", [])
+                        if {c["key"] for c in ask.get("choices", [])} == set(group)), None)
+        for step in modules[name].get("setup", []):
+            if phase and step["when"] != phase:
+                continue
+            entry = {"module": name, "icon": modules[name].get("icon", ""), **step}
+            missing = [n for n in step.get("needs", []) if n not in on]
+            if missing:
+                entry["skip"] = f"needs {', '.join(missing)}"
+            elif step["when"] == "configure" and account:
+                entry["skip"] = f"needs {account}: ./homeserver init asks for it"
+            elif step.get("optional") and not include_optional:
+                entry["skip"] = "optional (--all runs it)"
+            elif step.get("interactive") and not can_ask:
+                entry["skip"] = "asks for input: run it in a terminal"
+            steps.append(entry)
+    # Prepare steps before configure ones, whatever the module.
+    return sorted(steps, key=lambda s: s["when"] != "prepare")
+
+
+def step_label(style, step):
+    """ "🎬 Jellyfin admin, libraries…": the module's icon and what the step does, without the notes in brackets."""
+    icon = step.get("icon", "")
+    does = step["does"].split(" (")[0]
+    return (f"{icon} " if style.unicode and icon else f"{step['module']}: ") + does
+
+
+def run_steps(steps, runner, keep_going=False):
+    """Runs the steps in order and stops at the first that fails; with keep_going, the ones after it still run."""
+    results = []
+    for step in steps:
+        if "skip" in step:
+            if not step.get("optional"):  # optional steps stay quiet; setup --list names them
+                runner.skip(step["run"], step["skip"])
+            results.append({**step, "status": "skipped"})
+            continue
+        code = runner.run(step["run"].split(), check=False, interactive=step.get("interactive", False),
+                          label=step_label(runner.ui.s, step))
+        results.append({**step, "status": "ok" if code == 0 else f"failed (exit {code})"})
+        if code and not keep_going:
+            break
+    return results
+
+
+def checklist(modules):
+    """The "Pick my own" rows, in order: each module, then its extras as "<module>+<extra>" right under
+    it. [(name, icon, label, tagline, summary)] and {name: [the names it needs]}."""
+    options, needs = [], {}
+    for n, m in modules.items():
+        if m.get("always"):
+            continue
+        options.append((n, m.get("icon", ""), m["title"], m.get("tagline", ""), m["summary"]))
+        needs[n] = m.get("requires", [])
+        for extra, e in m.get("extras", {}).items():
+            options.append((f"{n}+{extra}", e["icon"], e.get("title", e["summary"]), e.get("tagline", "") if "title" in e else "", e["summary"]))
+            needs[f"{n}+{extra}"] = [n]
+    return options, needs
+
+
+def checklist_heads(modules):
+    """{module: its group's name} for the first module of each group, in the checklist's order: the headings."""
+    heads, last = {}, None
+    for n, m in modules.items():
+        if not m.get("always") and m.get("group", last) != last:
+            heads[n] = last = m["group"]
+    return heads
+
+
+BACKUPS_QUESTION = "Do you have a second disk for backups?"
+BACKUPS_ANSWERS = [("no", "", "Not now", "You can add backups any time later"),
+                   ("yes", "", "Yes", "A daily encrypted copy of everything on it")]
+
+
+def preset_title(preset):
+    return preset["title"] + (" (recommended)" if preset.get("recommended") else "")
+
+
+def preset_contents(preset, modules):
+    """"Includes: ..." with the titles of what a preset turns on, for the line under the preset list."""
+    on = with_requirements(parse_selection(preset["modules"], modules)[0], modules)
+    titles = [m["title"] for n, m in modules.items() if n in on and not m.get("always")]
+    return "Includes: " + ", ".join(titles) if titles else ""
+
+
+def wants_backups(name, presets, modules, ask):
+    """Backups need a second disk, so a preset leaves them out and init asks. Only for a preset that
+    names modules and doesn't already have them. None when ask() went back."""
+    if name not in presets or not presets[name]["modules"] or "backups" in parse_selection([name], modules, presets)[0]:
+        return False
+    answer = ask()
+    return None if answer is None else answer == "yes"
+
+
+def choose_interactively(modules, presets, current, term):
+    """A preset, and only for "Pick my own" the checklist. Arrow keys on a capable terminal, else (or
+    with ACCESSIBLE set) numbered prompts. Returns names for parse_selection."""
+    options, needs = checklist(modules)
+    brings = {n: [f"{n}+{e}" for e in sorted(default_extras([n], modules))] for n in modules}
+    if term.s.animate and not os.environ.get("ACCESSIBLE"):
+        choices = [(p["name"], p["icon"], preset_title(p), p["tagline"], preset_contents(p, modules)) for p in presets.values()]
+        preset = None
+        while True:  # ← in the checklist or the backups question comes back here
+            preset, change = ui.choose(term, "How do you want to start?", choices, change="change what's in it", start=preset)
+            if preset == "custom" or change:
+                start = with_defaults(presets[preset]["modules"], modules) if preset != "custom" else current
+                title = "What do you want?" if preset == "custom" else f"What's in {presets[preset]['title']}? Tick or untick"
+                picked = ui.multiselect(term, title, options, start, needs, back=True, brings=brings, heads=checklist_heads(modules))
+            else:
+                backups = wants_backups(preset, presets, modules, lambda: ui.choose(term, BACKUPS_QUESTION, BACKUPS_ANSWERS, back=True))
+                picked = None if backups is None else with_defaults([preset] + (["backups"] if backups else []), modules, presets)
+            if picked is not None:
+                term.mark("done", "success", f"Start  {term.s.paint(presets[preset]['title'], 'muted-foreground')}")
+                return picked
+    term.note("How do you want to start?")
+    for i, p in enumerate(presets.values(), 1):
+        term.note(f"  {i}. {preset_title(p)}: {p['tagline']}")
+    names = list(presets)
+    while True:
+        answer = input("Type a number (Enter takes the first): ").strip() or "1"
+        if answer.isdigit() and 1 <= int(answer) <= len(names):
+            answer = names[int(answer) - 1]
+        if not answer.isdigit():  # a preset's or a module's name works too; a number off the list asks again
+            break
+        term.note(f"There's no {answer} in the list.")
+    if answer != "custom":
+        ask = lambda: "yes" if input(BACKUPS_QUESTION + " (y/N) ").strip().lower().startswith("y") else "no"
+        return with_defaults([answer.replace(" ", ",")] + (["backups"] if wants_backups(answer, presets, modules, ask) else []),
+                             modules, presets)
+    term.note(f"Pick what you want (the {modules['core']['title']} is always included):")
+    depth = lambda n: 1 + depth(needs[n][0]) if needs[n] else 0
+    heads = checklist_heads(modules)
+    for i, (n, _, label, tagline, summary) in enumerate(options, 1):
+        if n in heads:
+            term.note("")
+            term.note(f"  {heads[n]}")
+        mark = "x" if n in current else " "
+        term.note(f"  {'   ' * depth(n)}{i}. [{mark}] {label}" + (f": {tagline}" if tagline else ""))
+    answer = input("Type numbers like 1,3 (Enter keeps the [x] ones): ").strip()
+    if not answer:
+        return [n for n, *_ in options if n in current]
+    picked = []
+    for part in answer.replace(" ", ",").split(","):
+        if part.isdigit() and 1 <= int(part) <= len(options):
+            picked.append(options[int(part) - 1][0])
+        elif part:
+            picked.append(part)
+    return picked
+
+
+# ---------- commands ----------
+
+def signins(modules, env, names=None):
+    """{name: how to sign in the first time} for the modules that are on (only NAMES, when given) and their
+    extras that are on, from each one's signin in module.toml, in module order."""
+    on, extras, _ = enabled(modules, env)
+    found = {}
+    for name in (n for n in modules if n in on and (not names or n in names)):
+        if modules[name].get("signin"):
+            found[name] = for_reading(modules[name]["signin"], env)
+        found.update({e: for_reading(x["signin"], env) for e, x in modules[name].get("extras", {}).items()
+                      if e in extras and "signin" in x})
+    return found
+
+
+def print_signins(term, found, modules):
+    """The first sign-in of each app, under a heading: the module's title (an extra's own name) and what to do."""
+    if not found:
+        return
+    titles = {n: modules[n]["title"] if n in modules else n.capitalize() for n in found}
+    width = max(map(ui.cols, titles.values()))
+    term.gap()
+    term.lines("Signing in the first time", "bold")
+    for name, text in found.items():
+        term.lines(text, "muted-foreground", first=titles[name] + " " * (width - ui.cols(titles[name]) + 2), indent=width + 2)
+    term.gap()
+
+
+def cmd_modules(args, ctx):
+    modules, env = ctx["modules"], ctx["env"]
+    on, extras, _ = enabled(modules, env)
+    rows = [{
+        "name": n, "title": m["title"], "icon": m.get("icon", ""), "tagline": m.get("tagline", ""), "summary": m["summary"], "enabled": n in on,
+        "always": bool(m.get("always")), "requires": m.get("requires", []), "recommends": m.get("recommends", []),
+        "extras": [{"name": e, "icon": x["icon"], "summary": x["summary"], "enabled": e in extras, "default": bool(x.get("default"))}
+                   for e, x in m.get("extras", {}).items()],
+        "urls": addresses(m.get("urls", []) + [x["url"] for e, x in m.get("extras", {}).items() if "url" in x and e in extras], env),
+        # What the module asks: what to have at hand before turning it on, and the command that answers it.
+        "questions": [{"label": a["label"], "key": a.get("key") or a.get("name", ""), "help": ask_help(a, env),
+                       "link": for_reading(a.get("link", ""), env), "values": [o["value"] for o in a.get("options", [])],
+                       "choices": [{"name": c["name"], "key": c["key"], "link": c.get("link", "")} for c in a.get("choices", [])],
+                       "optional": bool(a.get("optional")), "secret": bool(a.get("secret")), "asked_by_init": a.get("prompt", True),
+                       "fix": ask_fix(a, env) if a.get("prompt", True) else f"./homeserver env set {a['key']} -", "save": ask_save(a, env)}
+                      for a in m.get("ask", [])],
+    } for n, m in modules.items()]
+    presets = [{k: p[k] for k in ("name", "icon", "title", "tagline", "modules")} for p in ctx["presets"].values()]
+    no_tailnet = no_addresses(env)
+    if args.json:
+        return {"modules": rows, "presets": presets, **no_tailnet}
+    out = ctx["out"]
+    s, room = out.s, ui.width() - 16 if out.s.animate else 10**6
+    dot = lambda on: s.paint(s.g("on"), "primary") if on else s.paint(s.g("off"), "muted-foreground")
+    pad = max((len(e["name"]) for r in rows for e in r["extras"]), default=0)
+    for r in rows:
+        icon = f"{modules[r['name']].get('icon', '')} " if s.unicode else ""
+        summary = ui.fit(modules[r["name"]].get("tagline") or r["summary"], room, s)
+        note = "always on" if r["always"] else f"needs {', '.join(r['requires'])}" if r["requires"] else ""
+        summary = s.paint(summary, None if r["enabled"] else "muted-foreground") + (s.paint(f"  {s.g('dot')} {note}", "muted-foreground") if note else "")
+        name = s.paint(r["name"].ljust(11), "bold" if r["enabled"] else None)
+        out.write(f"{dot(r['enabled'])} {icon}{name} {summary}")
+        indent = " " * (5 if icon else 2)
+        for e in r["extras"]:
+            mark = f"{e['icon']} " if s.unicode else ""
+            out.write(f"{indent}{dot(e['enabled'])} {mark}+{e['name'].ljust(pad)} {s.paint(ui.fit(e['summary'], room - pad + 6 - len(mark), s), 'muted-foreground')}")
+    out.write()
+    out.write(s.paint("presets: " + ", ".join(p["name"] for p in presets) + "  (./homeserver init --preset <name>)", "muted-foreground"))
+    out.write(s.paint("on: ./homeserver enable <module>[+extra]  off: ./homeserver disable <module>", "muted-foreground"))
+    if no_tailnet:
+        out.write(s.paint(f"addresses: none yet. {no_tailnet['addresses']}", "muted-foreground"))
+
+
+def change_modules(ctx, add=(), remove=(), exact=None):
+    """Write COMPOSE_PROFILES for a new selection; returns what's on afterwards."""
+    modules, env, env_path = ctx["modules"], ctx["env"], ctx["env_path"]
+    sync_compose(modules, env, env_path, ctx["runner"])
+    on, extras, unknown = enabled(modules, env)
+    on, extras = set(on), set(extras)
+    before = set(on)
+    if exact is not None:
+        on, extras = exact
+        unknown = [u for u in unknown if u not in remove]
+    a_mods, a_extras = parse_selection(add, modules, ctx.get("presets"))
+    on |= a_mods
+    extras |= a_extras
+    for item in remove:
+        if item in modules:
+            if modules[item].get("always"):
+                raise UsageError(f"{item} is always on")
+            dependents = [n for n in on if item in modules[n].get("requires", []) and n not in remove]
+            if dependents:
+                raise UsageError(f"{', '.join(dependents)} needs {item}: disable that first, or both together")
+            on.discard(item)
+            extras -= set(modules[item].get("extras", {}))
+        elif item in extras:
+            extras.discard(item)
+        elif item in unknown:
+            unknown = [u for u in unknown if u != item]
+        else:
+            raise UsageError(f"{item!r} isn't on")
+    added = with_requirements(on, modules) - on
+    on |= added
+    if exact is None:  # a module turned on comes with its default extras; the checklist says each one
+        extras |= default_extras(on - before, modules)
+    value = profiles_value(on, extras, unknown, modules)
+    ctx["runner"].act(f"set COMPOSE_PROFILES={value} in {env_path.name}",
+                      lambda: write_env(env_path, "COMPOSE_PROFILES", value), "env")
+    env["COMPOSE_PROFILES"] = value
+    offered = ",".join(sorted(default_extras(on, modules)))
+    if env.get("OFFERED_APPS", "") != offered:
+        ctx["runner"].act(f"set OFFERED_APPS={offered} in {env_path.name}",
+                          lambda: write_env(env_path, "OFFERED_APPS", offered), "env")
+        env["OFFERED_APPS"] = offered
+    return {"enabled": [n for n in modules if n in on or modules[n].get("always")],
+            "extras": sorted(extras), "added_as_requirement": sorted(added), "COMPOSE_PROFILES": value}
+
+
+def need_env(ctx):
+    if not ctx["env_path"].exists():
+        raise UsageError(f"{ctx['env_path']} is missing: run ./homeserver init first")
+
+
+def cmd_enable(args, ctx):
+    need_env(ctx)
+    modules, env = ctx["modules"], ctx["env"]
+    before = set(enabled(modules, env)[0])
+    result = change_modules(ctx, add=args.modules)
+    # What the modules turned on just now still want to know: init asks it, and each has a command too.
+    result["questions"] = [{"module": n, "label": a["label"], "fix": ask_fix(a, env), **ask_answer(a, env)}
+                           for n, a in pending_asks(modules, env) if n not in before and a.get("prompt", True)]
+    if args.dry_run:
+        ctx["runner"].summary()
+    if not args.json and not args.dry_run:
+        print(f"On: {', '.join(result['enabled'])}" + (f"; extras: {', '.join(result['extras'])}" if result["extras"] else ""))
+        if result["added_as_requirement"]:
+            print(f"Also turned on, as a requirement: {', '.join(result['added_as_requirement'])}")
+        for q in result["questions"]:
+            print(f"Still to answer for {modules[q['module']]['title']}: {q['label']}")
+        print(("Next: ./homeserver init asks " + ("it" if len(result["questions"]) == 1 else "them") + ", then " if result["questions"] else "Next: ")
+              + "./homeserver up, then ./homeserver setup")
+    return result
+
+
+def cmd_disable(args, ctx):
+    need_env(ctx)
+    result = change_modules(ctx, remove=[p for raw in args.modules for p in raw.split(",") if p])
+    if args.dry_run:
+        ctx["runner"].summary()
+    if not args.json and not args.dry_run:
+        print(f"On: {', '.join(result['enabled'])}")
+        print("Its containers keep running until: ./homeserver up --remove-disabled")
+    return result
+
+
+def cmd_init(args, ctx):
+    runner, env_path, term = ctx["runner"], ctx["env_path"], ctx["ui"]
+    title = "init" + (" (dry run)" if args.dry_run else "")
+    if term.s.animate and not args.json:
+        version = shutil.which("git") and subprocess.run(["git", "describe", "--tags", "--abbrev=0"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+        term.panel("homeserver", [title, version] if version else [title], "Pick what you want to run. I'll set up the rest.",
+                   "enter takes what's under the cursor")
+    elif not args.json:
+        term.intro("homeserver " + title)
+    # What the command line asks for is checked before anything is written: a refused init leaves no .env behind.
+    if args.data and not Path(args.data).expanduser().is_absolute():
+        raise UsageError(f"--data takes a whole path, such as --data {Path.cwd() / args.data} or --data ~/homeserver-data: "
+                         f"Docker reads {args.data!r} as the name of a volume, not as a folder")
+    given = str(Path(args.data).expanduser()).rstrip("/") if args.data else ""
+    modules = ctx["modules"]
+    presets = ctx["presets"]
+    picked = with_defaults([p for p in (args.preset, args.modules) if p], modules, presets) if args.preset or args.modules else None
+    created = False
+    if not env_path.exists():
+        runner.act(f"create {env_path.name} from .env.example",
+                   lambda: (env_path.touch(mode=0o600), shutil.copyfile(ROOT / ".env.example", env_path)), "env")
+        created = True
+        ctx["env"] = read_env(ROOT / ".env.example")
+        for key, value in this_host().items():
+            runner.act(f"set {key}={value} in {env_path.name}", lambda k=key, v=value: write_env(env_path, k, v), "env")
+            ctx["env"][key] = value
+    env = ctx["env"]
+    # A new .env has an empty DATA_DIR: one from before this question has no such line, and keeps its
+    # folders. So does one this run didn't make whose folders are there already, as when someone
+    # copied .env.example by hand on a machine with films in /srv: moving them would show empty libraries.
+    new = "DATA_DIR" in env and not env["DATA_DIR"] and (
+        created or not any(Path(v).exists() for v in env.values() if v.startswith("/srv/")))
+    if given and env.get("DATA_DIR") != given and not new:
+        raise UsageError(f"this server's folders are already set in {env_path.name}: to move one, change it there "
+                         "(./homeserver env set MOVIES_DIR <folder>)")
+    if picked is None and term.s.interactive and (created or not profiles(env)):
+        picked = choose_interactively(modules, presets, enabled(modules, env)[0], term)
+    selection = None
+    split = new_default_apps(modules, ctx["env"]) if picked is None else []
+    if split:  # an update gave an app of a module that's on its own switch: it stays on
+        selection = change_modules(ctx, add=split)
+    if picked is None and not args.json:
+        titles = [modules[n]["title"] for n in enabled(modules, ctx["env"])[0] if not modules[n].get("always")]
+        term.mark("done", "success", f"Your server  {term.s.paint(', '.join(titles) or modules['core']['title'], 'muted-foreground')}")
+        term.sub(term.s.paint("To change it: ./homeserver enable or disable <name>", "muted-foreground"))
+    if picked is not None:
+        chosen, extras = parse_selection(picked, modules, presets)
+        names = [n for n in modules if n in with_requirements(chosen, modules) or modules[n].get("always")]
+        if not args.json:
+            titles = [modules[n]["title"] for n in names if not modules[n].get("always")]
+            titles += [f"{len(extras)} extra{'s' * (len(extras) > 1)}"] if extras else []
+            term.mark("done", "success", f"Your server  {term.s.paint(', '.join(titles) or modules['core']['title'], 'muted-foreground')}")
+        selection = change_modules(ctx, exact=(chosen, extras))
+    if new:
+        base = given or os.environ.get("HOMESERVER_DATA_DEFAULT") or default_data_dir()  # the variable: scripts/cli-demo.sh's throwaway folder
+        if term.s.interactive and not args.json and not args.dry_run and not given:
+            base = ui.ask_text(term, "Where should the server keep its data and your films?",
+                               f"A folder on this machine: the apps' data, your films, music and photos go in folders inside it. Enter takes {base}.",
+                               pattern=r"^[~/]", example="/home/you/homeserver-data", default=base, gap=True)
+        base = str(Path(base).expanduser()).rstrip("/")
+        for key, value in {**{k: base + v[len("/srv"):] for k, v in env.items() if v.startswith("/srv/")}, "DATA_DIR": base}.items():
+            if env[key] != value:
+                runner.act(f"set {key}={value} in {env_path.name}", lambda k=key, v=value: write_env(env_path, k, v), "env")
+                env[key] = value
+    prepare_files(ctx["modules"], env, env_path, runner)
+    if not args.json:
+        runner.summary("Folders and secrets already in place")
+    if term.s.interactive and not args.json and not args.dry_run:
+        ask_missing(modules, env, env_path, runner, term)
+    # Without a Docker this user can use, nothing below can start: init says so and fails, as doctor and up do.
+    no_docker = [{"level": level, "module": "core", "message": message, "fix": fix} for level, message, fix in docker_problems()
+                 if level == "error"]
+    if not no_docker:
+        network(runner)
+    steps = [] if args.no_setup or not shutil.which("make") else run_steps(
+        setup_steps(ctx["modules"], env, phase="prepare", can_ask=term.s.interactive), runner)
+    env = read_env(env_path) if env_path.exists() and not args.dry_run else env
+    found = check(ctx["modules"], env, env_path, docker=False, passed=True)
+    problems = no_docker + [f for f in found if f["level"] != "ok"]
+    failed = [s for s in steps if s["status"].startswith("failed")]
+    ctx["exit"] = 1 if failed or no_docker else 0
+    result = {"ok": not failed and not no_docker, "created_env": created, "selection": selection, "steps": steps, "actions": runner.done,
+              "problems": problems}
+    if not args.json:
+        later = [p for p in problems if p.get("ask")]
+        problems = [p for p in problems if not p.get("ask")]
+        if later or not problems:  # print_checks opens each module with an empty line of its own
+            term.bar()
+        if later:
+            term.lines(f"Still to answer, when you have {'it' if len(later) == 1 else 'them'}", "bold")
+            for p in later:
+                term.row(*CHECK_MARKS[p["level"]], p["message"].removesuffix(": not set yet"))
+            term.lines("./homeserver init asks again. To start the apps meanwhile: ./homeserver up --force", "muted-foreground",
+                       first="      " + term.s.paint(term.s.g("elbow") + " ", "muted-foreground"), indent=8)
+        if problems:
+            print_checks(term, problems, modules, summary=False)
+        elif not failed and not later:
+            term.row("pass", "success", "Everything looks good", under=False)
+        if failed:
+            term.outro(term.s.paint(f"Stopped at: {failed[0]['does']}.", "destructive")
+                       + term.s.paint("  The lines above say why. ./homeserver init tries again.", "muted-foreground"))
+        elif no_docker:
+            term.outro(term.s.paint(f"Not ready: {no_docker[0]['message']}.", "destructive")
+                       + term.s.paint("  Its fix is above. Then ./homeserver init again.", "muted-foreground"))
+        elif any(p["level"] == "error" for p in later + problems):  # a question with a default left open stops nothing
+            term.outro(f"Almost there! Sort out the lines above, then {term.s.paint('./homeserver up', 'primary')}")
+        else:
+            term.outro("All set! Next: " + term.s.paint("./homeserver up", "primary") + (" ✨" if term.s.unicode else ""))
+    return result
+
+
+def this_host():
+    """TZ, PUID and PGID for a new .env: this machine's time zone and the user running init, so files
+    the apps write belong to that user."""
+    values = {"PUID": str(os.getuid()), "PGID": str(os.getgid())}
+    zone = os.path.realpath("/etc/localtime").partition("/zoneinfo/")[2]
+    if zone:
+        values["TZ"] = zone
+    return values
+
+
+CHECK_MARKS = {"error": ("error", "destructive"), "warn": ("warning", "warning"), "info": ("info", "primary"), "ok": ("pass", "success")}  # in the order shown
+
+
+def happy(style, emoji, text):
+    """text with a leading emoji, when the terminal shows them."""
+    return f"{emoji} {text}" if style.unicode else text
+
+
+def print_checks(term, found, modules, summary=True):
+    """Each module once, as a heading with its checks under it, what fails first and each fix under its
+    check; then the counts. Every line is on Term's grid."""
+    s = term.s
+    for name in sorted({f["module"] for f in found}, key=lambda n: list(modules).index(n) if n in modules else len(modules)):
+        m = modules.get(name, {})
+        term.gap()
+        term.lines((f"{m['icon']} " if s.unicode and m.get("icon") else "") + m.get("title", name), "bold")
+        for f in sorted((f for f in found if f["module"] == name), key=lambda f: list(CHECK_MARKS).index(f["level"])):
+            term.row(*CHECK_MARKS[f["level"]], f["message"], f["fix"] if f["level"] != "ok" else "")
+    if not summary:
+        return
+    term.gap()
+    count = lambda level: sum(f["level"] == level for f in found)
+    parts = [s.paint(f"{count('ok')} ok", "success") if count("ok") else "",
+             s.paint(f"{count('warn')} warning" + "s" * (count("warn") > 1), "warning") if count("warn") else "",
+             s.paint(f"{count('error')} failed", "destructive") if count("error") else "",
+             s.paint(f"{count('info')} tip" + "s" * (count("info") > 1), "primary") if count("info") else ""]
+    term.write(term.lead() + (f" {s.g('dot')} ".join(p for p in parts if p) or "nothing to check"))
+
+
+def cmd_doctor(args, ctx):
+    found = check(ctx["modules"], ctx["env"], ctx["env_path"], passed=True)
+    changed = shipped_files_changed(ROOT)
+    if changed:
+        found.append({"level": "warn", "module": "core", "message": "Files an update replaces were changed here ("
+                      + ", ".join(changed[:3]) + (", …" if len(changed) > 3 else "") + "), so the next update stops on them",
+                      "fix": "an app of your own goes in local/stacks (./homeserver new NAME) and a change to a shipped one "
+                             "in compose.override.yaml; then git restore what you changed (docs/cli.md, \"Your own modules\")"})
+    problems = [f for f in found if f["level"] != "ok"]
+    failed = any(p["level"] == "error" for p in problems)
+    if not args.json:
+        out = ctx["out"]
+        print_checks(out, found, ctx["modules"])
+        warned = sum(p["level"] == "warn" for p in problems)
+        out.gap()
+        if failed:
+            out.row("error", "destructive", "Fix the lines marked with it, then run ./homeserver doctor again", under=False)
+        elif warned:  # nothing stops the server, and one thing still wants a look: never "everything looks good"
+            out.row("warning", "warning", f"{warned} warning{'s' * (warned > 1)} worth a look first.  Next: ./homeserver up", under=False)
+        else:
+            out.row("pass", "success", "Everything looks good.  Next: ./homeserver up", under=False)
+        out.gap()
+    ctx["exit"] = 1 if failed else 0
+    return {"ok": not failed, "problems": problems, "passed": [f for f in found if f["level"] == "ok"]}
+
+
+def started_before(container, path):
+    """Whether CONTAINER is running and started before PATH was last written, so it never read what PATH holds now."""
+    r = subprocess.run(["docker", "inspect", "-f", "{{.State.Running}} {{.State.StartedAt}}", container], capture_output=True, text=True)
+    running, _, started = r.stdout.strip().partition(" ")
+    if r.returncode or running != "true":
+        return False
+    return calendar.timegm(time.strptime(started[:19], "%Y-%m-%dT%H:%M:%S")) < Path(path).stat().st_mtime
+
+
+def late_answers(modules, env):
+    """[service] to restart: each read an [[ask]] file when it started, and the answer was saved after that."""
+    on, _, _ = enabled(modules, env)
+    found = []
+    for ask in (a for n in on for a in modules[n].get("ask", []) if a.get("restart")):
+        path = Path(expand(ask["file"], env))
+        if path.is_file() and path.stat().st_size:
+            found += [s for s in ask["restart"] if s not in found and started_before(s, path)]
+    return found
+
+
+def up_refused(errors):
+    """What to do after up stopped on ERRORS: the steps a person or an agent reads next."""
+    if all(e.get("ask") for e in errors):  # only answers are missing, such as the Tailscale name and key
+        return ["Answer what's marked above, then ./homeserver up again.",
+                "To start now and answer later: ./homeserver up --force, then ./homeserver setup. The apps run, and an app "
+                "has no address until its answers are saved and ./homeserver up runs again."]
+    return ["Fix the above, then ./homeserver up again.", "./homeserver up --force starts anyway, and what an error names won't work."]
+
+
+def cmd_up(args, ctx):
+    need_env(ctx)
+    runner, env = ctx["runner"], ctx["env"]
+    prepare_files(ctx["modules"], env, ctx["env_path"], runner)
+    # A module turned on since init has its prepare steps still to run, and its apps don't start well without
+    # them (Immich's database has no password, Home Assistant refuses the proxy). Each step leaves alone what is done.
+    # With --force the apps start whatever a step says, so one that fails mustn't leave the next module's undone.
+    steps = run_steps(setup_steps(ctx["modules"], env, phase="prepare"), runner, args.force) if shutil.which("make") else []
+    failed = [s for s in steps if s["status"].startswith("failed")]
+    if steps and not args.dry_run:
+        env.update(read_env(ctx["env_path"]))
+    problems = check(ctx["modules"], env, ctx["env_path"])
+    errors = [p for p in problems if p["level"] == "error"]
+    step_failed = " and ".join(f"\"{s['does']}\"" for s in failed) + " failed, and the lines above say why."
+    if (errors or failed) and not args.force:
+        nxt = [f"{step_failed} ./homeserver up tries again."] if failed else up_refused(errors)
+        if not args.json:
+            print_checks(ctx["ui"], errors, ctx["modules"], summary=False)
+            ctx["ui"].mark("cancel", "destructive", " ".join(["Not started.", *nxt]))
+        ctx["exit"] = 1
+        return {"ok": False, "steps": steps, "problems": problems, "next": nxt}
+    files = {expand(p["path"], env) for m in ctx["modules"].values() for p in m.get("paths", []) if p.get("type") == "file"}
+    unmade = []
+    for source in app_folders(env):
+        try:
+            if source in files:  # --force without it: empty, since as a folder (ours or Docker's) nothing could be saved in it
+                runner.act(f"create {source}, empty", lambda f=source: (Path(f).parent.mkdir(parents=True, exist_ok=True),
+                                                                       Path(f).touch(mode=0o600)), "folder")
+            else:
+                runner.act(f"create {source}", lambda f=source: Path(f).mkdir(parents=True, exist_ok=True), "folder")
+        except OSError:  # as in prepare_files: a disk that isn't plugged in
+            unmade.append(source)
+            runner.skip(f"create {source}", "I can't write there. A disk that isn't plugged in? ./homeserver doctor says more")
+    if not args.json:
+        runner.summary("Folders and secrets already in place")
+    network(runner)
+    cmd = ["docker", "compose"]
+    if args.remove_disabled:
+        cmd += ["--profile", "*", "rm", "-sf"]
+        disabled = disabled_services(ctx["modules"], env)
+        if disabled:
+            runner.run(cmd + disabled)
+    # --force past a folder that isn't there (a disk that isn't plugged in): the apps that don't use it still start.
+    held, rest = held_back(unmade) if not args.services and not args.dry_run and (
+        unmade or any(e.get("path") for e in errors)) else ({}, [])
+    for name, folder in held.items():
+        runner.skip(f"start {name}", f"{folder} isn't there")
+    if rest or not held:
+        runner.run(["docker", "compose", "up", "-d", "--remove-orphans", *args.services, *(rest if held else [])], label="Starting your server")
+    late = [] if args.dry_run else [s for s in late_answers(ctx["modules"], env) if not args.services or s in args.services]
+    if late:  # up --force came first and the answer after: Compose sees no change, so the service would wait for ever
+        runner.run(["docker", "compose", "restart", *late], label="Reading what you saved since the last start")
+    if args.dry_run:
+        return {"ok": True, "steps": steps, "actions": runner.done, "problems": problems}
+    apps = answering(ctx["modules"], env)
+    if any(a["state"] == "starting" for a in apps):  # seconds after the start, an app may not listen yet
+        with ctx["ui"].step("Waiting for your apps to answer"):
+            apps = answering(ctx["modules"], env, wait=20)
+    # Without the Tailscale name and key the apps run, and nobody can open them: say both.
+    missing = [{k: p[k] for k in ("message", "fix", "help", "save") if k in p}
+               for p in errors if p["module"] == "core" and p.get("ask")]
+    nxt = (["The apps run, and none has an address yet: Tailscale gives each one its address (a free account).",
+            "Save what is missing, then ./homeserver up again.", "Meanwhile ./homeserver setup configures the apps."]
+           if missing else ["./homeserver setup", "./homeserver urls"])
+    if failed:  # --force started the apps all the same: the ones that step prepares may not work until it passes
+        nxt = [f"The apps are started, but {step_failed} The apps it prepares may not work until it passes: ./homeserver up tries again."]
+        ctx["exit"] = 1
+    if held:
+        nxt = [f"Not started: {', '.join(held)}. A folder each needs isn't there, and ./homeserver doctor names it with its fix. "
+               "Then ./homeserver up again.", *nxt]
+    if not args.json:
+        term = ctx["ui"]
+        s, width = term.s, max((ui.cols(a["title"]) for a in apps), default=0)
+        for a in apps:
+            color, words = ANSWERS[a["state"]]
+            if a["state"] == "down":
+                words += ": " + ", ".join(c["service"] for c in a["containers"] if not healthy(c))
+            icon = f"{a['icon']} " if s.unicode and a["icon"] else ""
+            term.write(f"{s.paint(s.g('on'), color)} {icon}{a['title']}{' ' * (width - ui.cols(a['title']) + 2)}{s.paint(words, None if color == 'success' else color)}")
+        if failed or held:
+            term.mark(*(("fail", "destructive") if failed else ("warning", "warning")), " ".join(nxt))
+        else:
+            term.write(happy(s, "🚀", "Up and running.") + s.paint("  Next: ./homeserver setup", "muted-foreground"))
+        if missing:
+            term.mark("warning", "warning", "You can't open them yet. Tailscale gives each app its address (a free account), and this is still missing:")
+            for p in missing:
+                term.sub(f"{p['message'].removesuffix(': not set yet')}: {p['fix']}", "dot")
+            term.sub("Then ./homeserver up again, and ./homeserver urls lists the addresses.", None)
+    return {"ok": not failed, "steps": steps, "actions": runner.done, "problems": problems, "apps": apps, "missing": missing,
+            **({"not_started": held} if held else {}), "next": nxt}
+
+
+def disabled_services(modules, env):
+    """Services defined in a stack but off with this COMPOSE_PROFILES."""
+    run = lambda extra: json.loads(subprocess.run(["docker", "compose", *extra, "config", "--format", "json"],
+                                                  cwd=ROOT, capture_output=True, text=True, check=True).stdout)["services"]
+    return sorted(set(run(["--profile", "*"])) - set(run([])))
+
+
+def cmd_down(args, ctx):
+    if ctx["env_path"].exists():
+        sync_compose(ctx["modules"], ctx["env"], ctx["env_path"], ctx["runner"])
+    ctx["runner"].run(["docker", "compose", "down"])
+    return {"ok": True}
+
+
+def cmd_status(args, ctx):
+    rows = compose_ps()
+    result = {"containers": rows}
+    if any(c["service"] == "warp" for c in rows):
+        state, message = runpy.run_path(str(ROOT / "scripts/site-block-watch.py"))["cloudflare_status"]()
+        result["cloudflare"] = {"state": state, "message": message}
+    if args.json:
+        return result
+    out = ctx["out"]
+    s = out.s
+    for c in sorted(rows, key=lambda c: c["service"]):
+        good = c["state"] == "running" and c["health"] in ("", "healthy")
+        dot = s.paint(s.g("on"), "success" if good else "destructive")
+        out.write(f"{dot} {c['service']:<24} {s.paint(c['state'] + (' · ' + c['health'] if c['health'] else ''), 'muted-foreground')}")
+    if not rows:
+        out.write("Nothing running yet: ./homeserver up")
+    if "cloudflare" in result:
+        out.write(result["cloudflare"]["message"])
+
+
+def compose_ps(root=ROOT):
+    """[{service, state, health}] for every container of the project, running or not."""
+    r = subprocess.run(["docker", "compose", "ps", "-a", "--format", "json"], cwd=root, capture_output=True, text=True)
+    if r.returncode:
+        raise RuntimeError(r.stderr.strip())
+    out = r.stdout.strip()
+    rows = json.loads(out) if out.startswith("[") else [json.loads(line) for line in out.splitlines() if line]
+    return [{"service": c.get("Service"), "state": c.get("State"), "health": c.get("Health") or ""} for c in rows]
+
+
+def healthy(app):
+    return app["state"] == "running" and app["health"] in ("", "healthy")
+
+
+def meminfo(path="/proc/meminfo"):
+    """{"memory": {total, available}, "swap": {total, available}} in bytes; {} where unreadable."""
+    try:
+        kb = {k: int(v.split()[0]) * 1024 for k, v in (line.split(":", 1) for line in Path(path).read_text().splitlines())}
+    except (OSError, ValueError):
+        return {}
+    return {"memory": {"total": kb["MemTotal"], "available": kb["MemAvailable"]},
+            "swap": {"total": kb["SwapTotal"], "available": kb["SwapFree"]}}
+
+
+def disks(env):
+    """The disks the server's folders are on, one entry per disk: [{folder, total, free}]."""
+    seen, found = set(), []
+    for folder in ["/", *(env[k] for k in ("APPDATA_DIR", "MEDIA_DRIVE") if env.get(k))]:
+        try:
+            dev, usage = os.stat(folder).st_dev, shutil.disk_usage(folder)
+        except OSError:
+            continue
+        if dev not in seen:
+            seen.add(dev)
+            found.append({"folder": folder, "total": usage.total, "free": usage.free})
+    return found
+
+
+def module_apps(modules, root=ROOT):
+    """{module: its containers as [{service, state, health}], by service}. A container belongs to the module its
+    profile names, an extra's to the extra's module, and one without a profile to core."""
+    try:
+        apps = compose_ps(root)
+    except (RuntimeError, OSError):
+        apps = []
+    r = subprocess.run(["docker", "compose", "config", "--format", "json"], cwd=root, capture_output=True, text=True)
+    services = json.loads(r.stdout).get("services", {}) if not r.returncode else {}
+    owner = {name: (s.get("profiles") or ["core"])[0] for name, s in services.items()}
+    extra_of = {e: n for n, m in modules.items() for e in m.get("extras", {})}
+    return {name: sorted((a for a in apps if extra_of.get(owner.get(a["service"]), owner.get(a["service"])) == name),
+                         key=lambda a: a["service"]) for name in modules}
+
+
+def passes_now(service, root=ROOT):
+    """Whether a container's own health check passes when run right now. Docker runs the first one only after
+    the check's interval, a minute for some apps, and until then calls the container "starting"."""
+    run = lambda *cmd: subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=30)
+    try:
+        container = run("docker", "compose", "ps", "-q", service).stdout.strip()
+        test = json.loads(run("docker", "inspect", "-f", "{{json .Config.Healthcheck.Test}}", container).stdout or "null")
+        if not container or not isinstance(test, list) or test[:1] not in (["CMD"], ["CMD-SHELL"]):
+            return False
+        return not run("docker", "exec", container, *(test[1:] if test[0] == "CMD" else ["sh", "-c", test[1]])).returncode
+    except (subprocess.TimeoutExpired, ValueError):
+        return False
+
+
+def answering(modules, env, wait=0, root=ROOT, sleep=time.sleep):
+    """[{module, title, icon, state, containers}] for each module that is on and has containers, from the health
+    Docker reports. state: "answering" (every container runs and passes its health check), "running" (they run,
+    and none has a health check to pass), "starting" (a first check hasn't passed yet) or "down". A container
+    Docker hasn't checked yet is checked here, with its own health check. Waits up to WAIT seconds while any is
+    still starting."""
+    on, _, _ = enabled(modules, env)
+    deadline = time.monotonic() + wait
+    while True:
+        rows = []
+        for name, apps in module_apps(modules, root).items():
+            if name not in on or not apps:
+                continue
+            state = ("down" if any(a["state"] != "running" or a["health"] == "unhealthy" for a in apps)
+                     else "starting" if any(a["health"] == "starting" and not passes_now(a["service"], root) for a in apps)
+                     else "answering" if any(a["health"] for a in apps) else "running")
+            rows.append({"module": name, "title": modules[name]["title"], "icon": modules[name].get("icon", ""),
+                         "state": state, "containers": apps})
+        if time.monotonic() >= deadline or not any(r["state"] == "starting" for r in rows):
+            return rows
+        sleep(1)
+
+
+ANSWERS = {"answering": ("success", "up and answering"), "running": ("success", "running"),
+           "starting": ("warning", "started, not answering yet: ./homeserver status shows when it is"), "down": ("destructive", "not well")}
+
+
+def overview_data(modules, env, env_path, root=ROOT):
+    """Everything the overview shows, as data (also its --json)."""
+    apps = module_apps(modules, root)
+    on, _, _ = enabled(modules, env)
+    rows = []
+    for name, m in modules.items():
+        rows.append({"name": name, "title": m["title"], "icon": m.get("icon", ""), "on": name in on,
+                     "local": bool(m.get("local")), "apps": apps[name],
+                     "urls": [u for u in addresses(m.get("urls", []), env) if not unresolved(u)]})
+    state = DEPLOY_STATE
+    problems = check(modules, env, env_path, root) if env_path.exists() else []
+    return {"version": installed_version(root), "channel": channel_of(env),
+            "updates": "on" if env.get("AUTO_UPDATE", "").lower() in ("yes", "on", "true", "1") else "off",
+            "updated": int(state.stat().st_mtime) if state.exists() else None,
+            **meminfo(), "disks": disks(env), "modules": rows,
+            "attention": [p for p in problems if p["level"] in ("error", "warn")]}
+
+
+def gauge(s, used, total, width=10):
+    filled = round(width * used / total) if total else 0
+    color = "destructive" if used > 0.9 * total else "warning" if used > 0.75 * total else "success"
+    return s.paint(s.g("full") * filled, color) + s.paint(s.g("empty") * (width - filled), "border")
+
+
+def size(n):
+    return f"{n / 2**30:.0f} GB" if n >= 10 * 2**30 else f"{n / 2**30:.1f} GB"
+
+
+def ago(seconds):
+    for unit, span in (("day", 86400), ("hour", 3600), ("minute", 60)):
+        if seconds >= span:
+            n = int(seconds // span)
+            return f"{n} {unit}{'s' if n != 1 else ''} ago"
+    return "just now"
+
+
+def overview_lines(data, s, room, now):
+    """The overview as lines for a terminal room columns wide."""
+    dim = lambda text: s.paint(text, "muted-foreground")
+    channel = {"releases": "follows the releases", "beta": "follows the releases and their betas"}.get(
+        data["channel"], "gets each change as soon as it's tested")
+    updates = "updates by itself" if data["updates"] == "on" else "updates when you run ./homeserver update"
+    when = f" {s.g('dot')} last update {ago(now - data['updated'])}" if data.get("updated") else ""
+    lines = [ui.fit(f"{s.paint('🏠 homeserver' if s.unicode else 'homeserver', 'bold')}  {dim(data['version'])}", room, s),
+             ui.fit(dim(f"{channel} {s.g('dot')} {updates}{when}"), room, s), ""]
+    meters = []
+    for key, label in (("memory", "memory"), ("swap", "swap")):
+        m = data.get(key)
+        if m and m["total"]:
+            used = m["total"] - m["available"]
+            meters.append(f"{label:<7}{gauge(s, used, m['total'])} {size(used)} of {size(m['total'])}")
+    for d in data["disks"]:
+        used = d["total"] - d["free"]
+        meters.append(f"{'disk':<7}{gauge(s, used, d['total'])} {size(d['free'])} free on {d['folder']}")
+    lines += [ui.fit(m, room, s) for m in meters] + ([""] if meters else [])
+    title_w = max((ui.cols(r["title"]) for r in data["modules"]), default=0) + 2
+    what_w = max((ui.cols(f"{len(r['apps'])} running") for r in data["modules"]), default=0)
+    total = bad = 0
+    for r in data["modules"]:
+        icon = f"{r['icon']} " if s.unicode and r["icon"] else ""
+        title = r["title"] + " " * (title_w - ui.cols(r["title"]))
+        if not r["on"]:
+            lines.append(ui.fit(dim(f"{s.g('off')} {icon}{title}off {s.g('dot')} ./homeserver enable {r['name']}"), room, s))
+            continue
+        broken = [a["service"] for a in r["apps"] if not healthy(a)]
+        total, bad = total + len(r["apps"]), bad + len(broken)
+        color = "destructive" if broken else "success" if r["apps"] else "warning"
+        what = (s.paint(f"{len(broken)} not well: {', '.join(broken)}", "destructive") if broken
+                else f"{len(r['apps'])} running" if r["apps"] else s.paint("not started: ./homeserver up", "warning"))
+        what += " " * max(0, what_w - ui.cols(what))
+        where = dim(f"  {r['urls'][0].removeprefix('https://')}") if r["urls"] else ""
+        mine = dim(" (yours)") if r["local"] else ""
+        lines.append(ui.fit(f"{s.paint(s.g('on'), color)} {icon}{title}{what}{mine}{where}", room, s))
+    lines.append("")
+    for p in data["attention"]:
+        glyph, color = ("error", "destructive") if p["level"] == "error" else ("warning", "warning")
+        lines.append(ui.fit(f"{s.paint(s.g(glyph), color)} {p['message']}", room, s))
+        if p.get("fix"):
+            lines.append(ui.fit(dim(f"  {s.g('run')} {p['fix']}"), room, s))
+    if not data["attention"]:
+        lines.append(s.paint(s.g("ok"), "success") + (f" All {total} apps are well." if total and not bad
+                     else f" {bad} of {total} apps need a look." if bad else " Nothing runs yet: ./homeserver up"))
+    return lines
+
+
+def cmd_overview(args, ctx):
+    data = overview_data(ctx["modules"], ctx["env"], ctx["env_path"])
+    if args.json:
+        return data
+    out = ctx["out"]
+    for line in overview_lines(data, out.s, ui.width(), time.time()):
+        out.write(line)
+
+
+def cmd_panel(args, ctx):
+    return panel.command(args, ctx, ROOT, DEPLOY_STATE)
+
+
+def cmd_setup(args, ctx):
+    need_env(ctx)
+    term = ctx["ui"]
+    steps = setup_steps(ctx["modules"], ctx["env"], args.modules, args.phase, args.all, can_ask=term.s.interactive)
+    if args.list:
+        if not args.json:
+            out, modules = ctx["out"], ctx["modules"]
+            s = out.s
+            for name in dict.fromkeys(st["module"] for st in steps):  # each module once, its steps under its name
+                out.gap()
+                out.lines((f"{modules[name]['icon']} " if s.unicode and modules[name].get("icon") else "") + modules[name]["title"], "bold")
+                for st in (st for st in steps if st["module"] == name):
+                    out.row(*(("skip", "muted-foreground") if "skip" in st else ("run", "primary")), st["does"],
+                            f" {s.g('dot')} ".join(filter(None, (st["when"], st["run"], st.get("skip")))))
+            out.gap()
+            if not steps:
+                out.lines("No setup steps for the enabled modules.")
+                out.gap()
+        return {"steps": steps}
+    if not args.json:
+        term.intro("homeserver setup" + (" (dry run)" if args.dry_run else ""))
+    results = run_steps(steps, ctx["runner"])
+    failed = [r for r in results if r["status"].startswith("failed")]
+    # A container has the keys of .env as they were when it was made, and ./homeserver up made them all
+    # before a step saved Jellyfin's or Seerr's: the dashboard's tiles stayed empty, and arr-recovery never
+    # asked Jellyfin for anything. Those get a new container; Compose leaves the others as they are.
+    stale = stale_services()
+    if stale:
+        ctx["runner"].run(["docker", "compose", "up", "-d", *stale], check=False, label="Give the apps the keys setup made")
+    ctx["exit"] = 1 if failed else 0
+    signin = {} if failed else signins(ctx["modules"], ctx["env"], args.modules)
+    if not args.json:
+        term.outro(term.s.paint(f"Stopped at: {failed[0]['does']}.", "destructive")
+                   + term.s.paint("  The lines above say why. ./homeserver setup tries again.", "muted-foreground") if failed
+                   else happy(term.s, "✨", "All set up! Your addresses: ") + term.s.paint("./homeserver urls", "primary")
+                   if results else "No setup steps for the enabled modules.")
+        print_signins(term, signin, ctx["modules"])
+        if signin and not tailnet(ctx["env"]):
+            term.row("warning", "warning", no_addresses(ctx["env"])["addresses"], under=False)
+            term.gap()
+    return {"ok": not failed, "steps": results, "signin": signin, **(no_addresses(ctx["env"]) if signin else {})}
+
+
+def secret_keys(modules):
+    """The .env names that hold a secret: what a question marks secret, and what init generates."""
+    keys = set()
+    for m in modules.values():
+        for a in m.get("ask", []):
+            if a.get("secret"):
+                keys.update(k for k in (a.get("key"), a.get("name"), *(c.get("key") for c in a.get("choices", []))) if k)
+        keys.update(k for k, spec in m.get("generate", {}).items() if isinstance(spec, str))  # a table is another file's
+    return keys
+
+
+def cmd_env(args, ctx):
+    env_path = ctx["env_path"]
+    if args.action == "get":
+        values = ctx["env"]
+        if args.key:
+            if args.key not in values:
+                ctx["exit"] = 1
+                return {"key": args.key, "set": False}
+            if not args.json:
+                print(values[args.key])
+            return {"key": args.key, "value": values[args.key], "set": is_set(values[args.key])}
+        # Without a key: names only, so a secret never ends up in a log.
+        if not args.json:
+            for k, v in values.items():
+                print(f"{k}={'(set)' if is_set(v) else ''}")
+        return {"keys": {k: is_set(v) for k, v in values.items()}}
+    need_env(ctx)
+    if not args.key or args.value is None:
+        raise UsageError("usage: ./homeserver env set KEY VALUE   (VALUE '-' reads it from stdin)")
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", args.key):
+        raise UsageError(f"{args.key!r} isn't a valid name: letters, digits and _ only")
+    # Clearing one ('') gives nothing away.
+    if args.value not in ("-", "") and args.key in secret_keys(ctx["modules"]):
+        raise UsageError(f"{args.key} is a secret, and a command line is kept in the shell's history and shown by ps. "
+                         f"Use ./homeserver env set {args.key} - and paste it when asked (or send it on stdin)")
+    if args.value != "-":
+        value = args.value
+    elif sys.stdin.isatty():
+        value = getpass.getpass(f"{args.key} (typing is hidden): ")
+    else:
+        value = sys.stdin.readline().rstrip("\n")
+    if "\n" in value or "\r" in value:
+        raise UsageError("the value has a line break; .env values are one line")
+    asks = [a for m in ctx["modules"].values() for a in m.get("ask", []) if args.key in (a.get("key"), a.get("name"))]
+    ask = next((a for a in asks if looks_wrong(a, value)), None)
+    if ask:
+        raise UsageError(f"that doesn't look right for {args.key} ({ask['label']})"
+                         + (f": it looks like {ask['example']}" if ask.get("example") else ""))
+    for a in asks:  # a question with a list takes an answer from it, as a pattern takes what matches
+        allowed = [o["value"] for o in a.get("options", [])]
+        if value and allowed and value.lower() not in map(str.lower, allowed):
+            raise UsageError(f"{value!r} isn't an answer to {args.key} ({a['label']}): it takes {', '.join(allowed)}")
+    kept = next((a for a in asks if a.get("name") == args.key), None)
+    if kept:  # an answer with a file of its own, as the Tailscale key: there, never in .env
+        save_answer(("file", expand(kept["file"], ctx["env"])), value, ctx["env"], env_path, Runner(args.dry_run, ctx["runner"].ui))
+    else:
+        ctx["runner"].act(f"set {args.key} in {env_path.name}", lambda: write_env(env_path, args.key, value))
+    return {"ok": True, "key": args.key}
+
+
+NEW_COMPOSE = """\
+# Your own module, made by ./homeserver new {name}. Put your app's image, port and folders here, then:
+#   ./homeserver enable {name} && ./homeserver doctor && ./homeserver up
+# It's at https://{name}.<your tailnet> once it runs. Updates never touch local/.
+services:
+  {name}:
+    profiles: [{name}]  # on with ./homeserver enable {name}
+    image: {image}
+    container_name: {name}
+    # Nothing in it can gain rights it didn't start with. Remove this if the app needs sudo inside.
+    security_opt: [no-new-privileges:true]
+    # A fence for a runaway, so one app can't push the whole server into swap.
+    mem_limit: 256m
+    memswap_limit: 256m
+    restart: unless-stopped
+    environment:
+      TZ: ${{TZ}}
+    volumes:
+      - ${{APPDATA_DIR}}/{name}:/data
+    networks: [proxy]
+    labels:
+      tsdproxy.enable: "true"
+      tsdproxy.name: {name}
+      tsdproxy.port.1: 443/https:{port}/http
+
+networks:
+  proxy:
+    external: true
+"""
+
+NEW_MODULE = """\
+# What ./homeserver modules and doctor show for it. The keys are the shipped modules' (docs/cli.md).
+title = "{title}"
+icon = "🧩"
+tagline = "Your own app"
+summary = "Your own module ({image})."
+dirs = ["${{APPDATA_DIR}}/{name}"]
+urls = ["https://{name}.${{TS_TAILNET}}"]
+"""
+
+
+def cmd_new(args, ctx):
+    name = args.name
+    if not re.fullmatch(r"[a-z][a-z0-9-]{1,30}", name):
+        raise UsageError(f"{name!r}: use 2 to 31 lowercase letters, digits and dashes, starting with a letter")
+    if name in ctx["modules"] and not ctx["modules"][name].get("local"):
+        raise UsageError(f"{name} comes with the server: pick another name (./homeserver modules lists them)")
+    folder = ROOT / "local" / "stacks" / name
+    if folder.exists():
+        raise UsageError(f"local/stacks/{name} already exists")
+    files = {folder / "compose.yaml": NEW_COMPOSE.format(name=name, image=args.image, port=args.port),
+             folder / "module.toml": NEW_MODULE.format(name=name, title=name.replace("-", " ").capitalize(), image=args.image)}
+    runner = ctx["runner"]
+
+    def write():
+        folder.mkdir(parents=True)
+        for path, text in files.items():
+            path.write_text(text)
+    runner.act(f"create local/stacks/{name}", write, "folder")
+    if not args.dry_run and ctx["env_path"].exists():  # before the first init there is no .env: init makes it, and lists the module
+        ctx["modules"] = load_modules()
+        sync_compose(ctx["modules"], ctx["env"], ctx["env_path"], runner)
+    nxt = [f"./homeserver enable {name}", "./homeserver doctor", "./homeserver up"]
+    if not args.json:
+        runner.summary()
+        print(f"Your module is in local/stacks/{name}: edit compose.yaml for your app.")
+        print("Next: " + ", then ".join(nxt))
+    return {"module": name, "files": [str(p.relative_to(ROOT)) for p in files], "next": nxt}
+
+
+def cmd_urls(args, ctx):
+    rows = cmd_modules(argparse.Namespace(json=True), ctx)["modules"]
+    urls = {r["name"]: r["urls"] for r in rows if r["enabled"]}
+    no_tailnet = no_addresses(ctx["env"])
+    if not args.json:
+        out, modules = ctx["out"], ctx["modules"]
+        labels = {n: happy(out.s, modules[n].get("icon", ""), modules[n]["title"]) for n in urls}
+        width = max(map(ui.cols, labels.values()), default=0)
+        out.gap()
+        out.lines("Your addresses", "bold")
+        for name, items in urls.items():
+            if no_tailnet and (modules[name].get("urls") or any("url" in x for x in modules[name].get("extras", {}).values())):
+                items = [out.s.paint("no address yet", "muted-foreground")]
+            for i, u in enumerate(items):
+                label = labels[name] if i == 0 else ""
+                out.write(out.lead() + label + " " * (width - ui.cols(label) + 2) + (u if no_tailnet else out.s.paint(out.s.link(u), "primary")))
+        if no_tailnet:
+            out.gap()
+            out.row("warning", "warning", no_tailnet["addresses"], under=False)
+        found = signins(ctx["modules"], ctx["env"])
+        print_signins(out, found, ctx["modules"])
+        if not found:
+            out.gap()
+    return {"urls": urls, "signin": signins(ctx["modules"], ctx["env"]), **no_tailnet}
+
+
+def vault_accounts(env):
+    """How many accounts the password manager has, read from its database; None while that can't be read."""
+    db = Path(env.get("APPDATA_DIR", "")) / "vaultwarden/data/db.sqlite3"
+    if not db.is_file():
+        return None
+    try:
+        con = sqlite3.connect(f"file:{urllib.parse.quote(str(db))}?mode=ro", uri=True, timeout=5)
+        try:
+            return con.execute("SELECT count(*) FROM users").fetchone()[0]
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return None
+
+
+def vault_signups(runner, allowed):
+    """Recreate the vault with sign-up open, or as .env has it: closed, unless someone opened it there. Open
+    lives only in this command's environment and never in .env, so any later up or update closes it as well.
+    Returns whether the running vault takes sign-ups."""
+    if allowed:
+        os.environ["VAULTWARDEN_SIGNUPS_ALLOWED"] = "true"
+    else:
+        os.environ.pop("VAULTWARDEN_SIGNUPS_ALLOWED", None)
+    runner.run(["docker", "compose", "up", "-d", "vaultwarden"], label="Opening sign-up" if allowed else "Closing sign-up")
+    r = subprocess.run(["docker", "inspect", "-f", "{{range .Config.Env}}{{println .}}{{end}}", "vaultwarden"], capture_output=True, text=True)
+    return "SIGNUPS_ALLOWED=true" in r.stdout.splitlines()
+
+
+def cmd_signup(args, ctx):
+    """Open the password manager's sign-up, wait for the new account, close it again. It closes on a time
+    limit, on Ctrl-C and when the terminal goes away, so sign-up is never left open."""
+    need_env(ctx)
+    env, runner, term = ctx["env"], ctx["runner"], ctx["ui"]
+    if "vault" not in enabled(ctx["modules"], env)[0]:
+        raise UsageError("the password manager isn't on: ./homeserver enable vault, then ./homeserver up")
+    if not tailnet(env):
+        raise UsageError(f"your Tailscale network name is not set yet, so there is no address to create the account at: {TAILNET_FIX}")
+    address = f"https://vault.{tailnet(env)}"
+    before = vault_accounts(env)
+    if before is None:
+        raise RuntimeError("I can't read the password manager's database yet: ./homeserver up starts it, and ./homeserver status says when it's healthy")
+    if before and not args.another:
+        if not args.json:
+            term.mark("ok", "success", f"The password manager already has {'an account' if before == 1 else f'{before} accounts'}, and sign-up is closed. "
+                      "For one more person: ./homeserver signup --another")
+        return {"ok": True, "created": False, "accounts": before, "signups": "closed", "address": address}
+    if args.dry_run:
+        runner.act(f"open sign-up at {address}, wait up to {args.minutes} minutes for the new account, and close it again")
+        return {"ok": True, "created": False, "accounts": before, "signups": "closed", "address": address}
+
+    def stop(*_):
+        raise KeyboardInterrupt
+    signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+    before_signals = [signal.signal(sig, stop) for sig in signals]  # a closed terminal and a kill close it too
+    count, cancelled = before, False
+    try:
+        vault_signups(runner, True)
+        term.mark("active", "primary", f"Sign-up is open. Create your account at {address} (Create account), on a device with Tailscale on.")
+        term.sub(f"It closes by itself once the account exists, after {args.minutes} minutes, or with Ctrl-C.", None)
+        deadline = time.monotonic() + args.minutes * 60
+        while count == before and time.monotonic() < deadline:
+            time.sleep(2)
+            count = vault_accounts(env) or before
+    except KeyboardInterrupt:
+        cancelled = True
+    finally:
+        for sig in signals:  # nothing stops the closing
+            signal.signal(sig, signal.SIG_IGN)
+        still_open = vault_signups(runner, False)
+        for sig, handler in zip(signals, before_signals):
+            signal.signal(sig, handler)
+    created = count > before
+    ctx["exit"] = 130 if cancelled and not created else 0 if created and not still_open else 1
+    if not args.json:
+        if still_open:
+            term.mark("error", "destructive", "Sign-up is still open, because .env says so: ./homeserver env set VAULTWARDEN_SIGNUPS_ALLOWED false, then ./homeserver up")
+        if created:
+            term.mark("ok", "success", "Your account exists, and sign-up is closed again." if not still_open else "Your account exists.")
+        else:
+            term.mark("warning", "warning", ("Cancelled" if cancelled else f"No account after {args.minutes} minutes") + ", and sign-up is closed again. "
+                      "./homeserver signup opens it once more." if not still_open else "No account was created.")
+    return {"ok": created and not still_open, "created": created, "accounts": count,
+            "signups": "open" if still_open else "closed", "address": address}
+
+
+def deploy(*flags, step=None):
+    """scripts/deploy.py's outcome: {"status", "version"?, "commits"?, "notes"?, "manual"?, "message"?}."""
+    cmd = [str(ROOT / "scripts/deploy.py"), "--json", *flags]
+    if step is None:
+        out = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, check=True).stdout
+        return json.loads(out.strip().splitlines()[-1])
+    step.follow(cmd, ROOT)
+    result = json.loads(step.tail[-1]) if step.tail and step.tail[-1].startswith("{") else {"status": "failed"}
+    if result["status"] in ("rolled back", "rollback failed", "failed", "offline", "waiting", "unverified"):
+        step.failed = result["status"]
+        step.tail.pop()
+        step.tail.append(result.get("message", ""))
+    return result
+
+
+def cmd_update(args, ctx):
+    need_env(ctx)
+    term, env = ctx["ui"], ctx["env"]
+    if args.auto:
+        value = "yes" if args.auto == "on" else "no"
+        ctx["runner"].act(f"set AUTO_UPDATE={value} in .env", lambda: write_env(ctx["env_path"], "AUTO_UPDATE", value), "env")
+        if not args.json:
+            term.mark("ok", "success", "Your server updates itself" if value == "yes" else
+                      "Updates wait for you: ./homeserver update")
+        return {"ok": True, "AUTO_UPDATE": value}
+    if not (args.check or args.dry_run):
+        sync_compose(ctx["modules"], env, ctx["env_path"], ctx["runner"])
+    found = deploy("--dry-run")
+    if found["status"] == "unverified":
+        ctx["exit"] = 1
+        if not args.json:
+            term.mark("error", "destructive", f"Not installed: {found['message']}")
+            term.sub("Someone may have pushed there without the maintainer's key. Wait for the next release.")
+        return found
+    if args.check or args.dry_run or found["status"] != "available":
+        if not args.json:
+            if found["status"] == "available":
+                n = len(found["notes"])
+                term.mark("info", "primary", f"{found['version']} is ready, with {n} change{'s' * (n != 1)}:")
+                for line in found["notes"]:
+                    term.sub(line, "dot")
+                term.sub(term.s.paint("./homeserver update installs it", "muted-foreground"))
+            elif found["status"] == "up to date":
+                term.mark("ok", "success", "You're on the newest version" + (f" ({found['message']})" if found.get("message") else ""))
+            else:  # offline, waiting, off: nothing was compared or nothing will install
+                term.mark("warning", "warning", f"Not updated: {found.get('message') or found['status']}")
+        return found
+    if not args.json:
+        term.intro(f"homeserver update to {found['version']}")
+        for line in found["notes"]:
+            term.sub(line, "dot")
+    with term.step(f"Updating to {found['version']}") as step:
+        result = deploy("--now", step=step)
+    ok = result["status"] == "updated"
+    ctx["exit"] = 0 if ok else 1
+    if not args.json:
+        if ok and term.s.interactive:
+            ask_missing(ctx["modules"], read_env(ctx["env_path"]), ctx["env_path"], ctx["runner"], term)
+        problems = [p for p in check(ctx["modules"], read_env(ctx["env_path"]), ctx["env_path"], docker=False)
+                    if p["level"] == "error"]
+        print_checks(term, problems, ctx["modules"], summary=False)
+        for command in result.get("manual", []):
+            term.mark("warning", "warning", f"One step for you: {command}")
+        if result["status"] == "rolled back":
+            term.outro(term.s.paint("It didn't start well, so your server went back to the version before. "
+                                    "Nothing is lost.", "warning"))
+        elif result["status"] == "rollback failed":
+            term.outro(term.s.paint("It didn't start well, and going back to the version before failed too, so some apps may be "
+                                    "down. ./homeserver status shows which, and ./homeserver up starts them again.", "destructive"))
+        else:
+            term.outro(happy(term.s, "✨", f"Updated to {found['version']}") if ok else
+                       term.s.paint("Not updated. The lines above say why.", "destructive"))
+    return result
+
+
+SHOWN_NOTES = 15  # of one version, in a terminal; --json has them all
+
+
+def past_changes(last, root=None):
+    """What the versions this folder has been through changed, newest first: [{"version", "released",
+    "notes"}], LAST of them. A version is a release's tag and holds the commits up to it since the
+    release before; the commits after the newest release are the version the folder is on now."""
+    version = runpy.run_path(str(ROOT / "scripts/version.py"))
+    log = subprocess.run(["git", "log", "--first-parent", "--format=%D%x00%ct%x00%s"], cwd=root or ROOT,
+                         capture_output=True, text=True).stdout
+    found = []
+    for entry in log.splitlines():
+        refs, when, subject = entry.split("\0")
+        tag = version["newest"](re.findall(r"tag: ([^,]+)", refs))
+        if tag or not found:
+            if len(found) == last:
+                break
+            found.append({"version": tag or installed_version(root), "released": int(when), "notes": []})
+        found[-1]["notes"].append(subject)
+    return found
+
+
+def cmd_changes(args, ctx):
+    if args.last < 1:
+        raise UsageError("--last takes a number from 1 up")
+    found = past_changes(args.last)
+    if not args.json:
+        out = ctx["out"]
+        if not found:
+            out.mark("warning", "warning", "This folder has no history to read: it isn't a git checkout.")
+        for release in found:
+            out.gap()
+            out.write(out.lead() + out.s.paint(release["version"], "bold") + "  "
+                      + out.s.paint(ago(time.time() - release["released"]), "muted-foreground"))
+            for line in release["notes"][:SHOWN_NOTES]:
+                out.lines(line, "muted-foreground", first=out.s.paint(out.s.g("dot") + " ", "muted-foreground"), indent=2)
+            if len(release["notes"]) > SHOWN_NOTES:
+                out.lines(f"and {len(release['notes']) - SHOWN_NOTES} more (./homeserver --json changes has them all)",
+                          "muted-foreground", first="  ", indent=2)
+        if found:
+            out.gap()
+    return {"version": installed_version(), "releases": found}
+
+
+def cmd_bootstrap(args, ctx):
+    """Debian 13 host preparation: Docker, Tailscale and the host tweaks. Needs root."""
+    sudo = ["sudo"] if ctx["ui"].s.interactive else ["sudo", "-n"]  # -n: fail instead of asking for a password
+    cmd = [*sudo, str(ROOT / "scripts/bootstrap-host.sh")] if os.geteuid() else [str(ROOT / "scripts/bootstrap-host.sh")]
+    ctx["runner"].run(cmd, interactive=True)
+    return {"ok": True}
+
+
+# ---------- phone ----------
+
+FDROID = "https://f-droid.org"
+USB_DEBUGGING = ("On the phone: Settings → About phone, tap Build number 7 times, then Settings → System → "
+                 "Developer options → USB debugging on. Plug it into this computer and tap Allow")
+
+
+def phone_apps(modules, env):
+    """The phone apps of the enabled modules, in module order. One with a get address is installed by hand."""
+    on, _, _ = enabled(modules, env)
+    return [{"module": n, "name": a["name"], "package": a["package"], "also": a.get("also", []), "fdroid": "get" not in a,
+             "get": expand(a["get"], env) if "get" in a else f"{FDROID}/packages/{a['package']}/",
+             "then": for_reading(a.get("then", ""), env)}
+            for n, m in modules.items() if n in on for a in m.get("phone", [])]
+
+
+def adb_phone(devices_output):
+    """(serial, None) for the one phone ready over USB, or (None, what to do) from `adb devices` output."""
+    rows = [line.split() for line in devices_output.splitlines()[1:] if line.strip()]
+    ready = [r[0] for r in rows if r[1:2] == ["device"]]
+    if len(ready) == 1:
+        return ready[0], None
+    if len(ready) > 1:
+        return None, f"{len(ready)} phones are plugged in ({', '.join(ready)}): leave only the one to set up"
+    if any(r[1:2] == ["unauthorized"] for r in rows):
+        return None, "The phone hasn't allowed this computer yet: unlock it and tap Allow on the USB debugging prompt"
+    return None, f"No phone found. {USB_DEBUGGING}"
+
+
+def phone_state(run=subprocess.run):
+    """(serial, installed packages, problem). Without adb or a ready phone, serial is None."""
+    if not shutil.which("adb"):
+        return None, set(), "adb isn't installed: sudo apt install adb (on Arch: sudo pacman -S android-tools)"
+    listing = run(["adb", "devices"], capture_output=True, text=True, timeout=30).stdout
+    serial, problem = adb_phone(listing)
+    if not serial:
+        return None, set(), problem
+    packages = run(["adb", "-s", serial, "shell", "pm", "list", "packages"],
+                          capture_output=True, text=True, timeout=30).stdout
+    return serial, {line.removeprefix("package:").strip() for line in packages.splitlines()}, None
+
+
+def from_fdroid(url, take, tries=3):
+    """take(response) for an F-Droid address. Its name is several servers, and one that accepts the
+    connection and then says nothing is common: ask again, which usually lands on another."""
+    for _ in range(tries):
+        try:
+            with urllib.request.urlopen(url, timeout=30) as response:
+                return take(response)
+        except OSError as error:
+            problem = error
+    raise RuntimeError(f"F-Droid didn't answer ({problem}). Try again in a minute, or install the app on the phone from {FDROID}")
+
+
+def fdroid_apk_url(package):
+    """The download address of F-Droid's suggested version of a package (its API, over HTTPS)."""
+    code = from_fdroid(f"{FDROID}/api/v1/packages/{package}", json.load)["suggestedVersionCode"]
+    return f"{FDROID}/repo/{package}_{code}.apk"
+
+
+def download(url, path):
+    def save(response):
+        with open(path, "wb") as file:
+            shutil.copyfileobj(response, file)
+    from_fdroid(url, save)
+
+
+def cmd_phone(args, ctx):
+    apps = phone_apps(ctx["modules"], ctx["env"])
+    serial, installed, problem = phone_state()
+    for app in apps:
+        app["installed"] = not installed.isdisjoint([app["package"], *app["also"]]) if serial else None
+    if args.action == "install":
+        if not serial:
+            raise RuntimeError(problem)
+        runner = ctx["runner"]
+        with tempfile.TemporaryDirectory() as folder:
+            for app in apps:
+                if app["installed"]:
+                    runner.skip(f"{app['name']}", "already on the phone")
+                    continue
+                if not app["fdroid"]:
+                    continue
+                apk = Path(folder) / f"{app['package']}.apk"
+                runner.act(f"download {app['name']} from F-Droid",
+                           lambda app=app, apk=apk: download(fdroid_apk_url(app["package"]), apk))
+                runner.run(["adb", "-s", serial, "install", str(apk)], label=f"Installing {app['name']}")
+                app["installed"] = not runner.dry_run
+    manual = [a for a in apps if not a["fdroid"] and not a["installed"]]
+    result = {"phone": serial, "problem": problem, "apps": apps,
+              "manual": [{"name": a["name"], "get": a["get"]} for a in manual],
+              "next": [f"{a['name']}: {a['then']}" for a in apps if a["then"]],
+              "guide": "docs/phone.md", **no_addresses(ctx["env"])}
+    if args.json:
+        return result
+    out, s = ctx["out"], ctx["out"].s
+    out.write(s.paint(f"Phone: {serial}", "success") if serial else s.paint(problem, "warning"))
+    for a in apps:
+        mark = s.paint(s.g("on"), "success") if a["installed"] else s.paint(s.g("off"), "muted-foreground")
+        where = "" if a["installed"] else s.paint(f"  {a['get']}", "primary")
+        out.write(f"{mark} {a['name']}{where}")
+    if result["next"]:
+        out.write()
+        out.write(s.paint("Then, on the phone:", "bold"))
+        for line in result["next"]:
+            out.write(f"  {line}")
+        if "addresses" in result:
+            out.write(s.paint(f"  {result['addresses']}", "warning"))
+    if args.action == "list" and serial and any(a["fdroid"] and not a["installed"] for a in apps):
+        out.write()
+        out.write(s.paint("./homeserver phone install puts the missing ones on the phone", "muted-foreground"))
+    out.write()
+    out.write(s.paint("Without a cable, or with an iPhone: docs/phone.md", "muted-foreground"))
+    return result
+
+
+# ---------- agents ----------
+
+def tailnet_name(env):
+    """The tailnet's DNS name (example.ts.net): TS_TAILNET from .env, else Tailscale's own."""
+    if tailnet(env):
+        return tailnet(env)
+    if shutil.which("tailscale"):
+        r = subprocess.run(["tailscale", "status", "--json"], capture_output=True, text=True, timeout=30)
+        if r.returncode == 0:
+            return json.loads(r.stdout).get("MagicDNSSuffix", "")
+    return ""
+
+
+def tailnet_ip():
+    r = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True, timeout=30) if shutil.which("tailscale") else None
+    if not r or r.returncode or not r.stdout.strip():
+        raise RuntimeError("This computer isn't on your tailnet: install Tailscale and sign in, then try again")
+    return r.stdout.split()[0]
+
+
+def pair_over_ssh(server, repo, device_id, address):
+    """Run `agents pair` on the server over SSH. Returns its JSON (device_id, tailnet)."""
+    cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", server, f"{repo}/homeserver", "--json", "agents",
+           "pair", "--device", device_id, "--name", socket.gethostname(), "--address", address]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    try:
+        answer = json.loads(r.stdout)
+    except json.JSONDecodeError:
+        answer = {}
+    if r.returncode or not answer.get("device_id"):
+        why = answer.get("error") or (r.stderr.strip().splitlines() or ["no answer"])[-1]
+        raise RuntimeError(f"I couldn't reach the server over SSH ({why}). Check that ssh {server} works without a "
+                           f"password, or run this on the server: ./homeserver agents pair --device {device_id} "
+                           f"--name {socket.gethostname()} --address {address}")
+    return answer
+
+
+def vikunja_token(args, known, term):
+    if args.vikunja_token == "-":
+        return sys.stdin.read().strip()
+    if os.environ.get("VIKUNJA_TOKEN"):
+        return os.environ["VIKUNJA_TOKEN"].strip()
+    if term.s.interactive and not known:
+        return getpass.getpass("Your to-do lists' API token (Settings → API tokens; empty to skip): ").strip()
+    return ""
+
+
+def cmd_agents(args, ctx):
+    env, runner, dry = ctx["env"], ctx["runner"], ctx["runner"].dry_run
+    home = Path.home()
+    if args.action in ("share", "pair"):
+        need_env(ctx)
+        if args.action == "share":
+            done = [] if dry else memory.share(env)
+            for line in done:
+                runner.act(line)
+            return {"ok": True, "folder": str(memory.server_folder(env)), "done": done}
+        if not args.device:
+            raise UsageError("pair needs --device ID (the other computer's Syncthing ID)")
+        return {"ok": True, **memory.pair(env, args.device, args.name or "computer", args.address,
+                                          f"tcp://{tailnet_ip()}:22000")}
+
+    tailnet, done = tailnet_name(env), []
+    if args.folder:
+        folder = Path(args.folder).expanduser().resolve()
+    elif args.server:
+        folder = Path(args.path).expanduser().resolve() if args.path else home / ".local/share/homeserver/agents"
+        config = memory.local_config(home, os.environ)
+        if not config:
+            raise RuntimeError("Syncthing isn't on this computer yet: install it (sudo apt install syncthing, or sudo "
+                               "pacman -S syncthing), start it with systemctl --user enable --now syncthing, and try again")
+        xml = config.read_text()
+        local = memory.Syncthing(memory.gui_base(xml), memory.config_key(xml))
+        if dry:
+            runner.act(f"pair with {args.server} through File sync and keep the memory in {folder}")
+        else:
+            answer = pair_over_ssh(args.server, args.repo, local.my_id(), f"tcp://{tailnet_ip()}:22000")
+            tailnet = tailnet or answer.get("tailnet", "")
+            address = answer.get("address") or f"tcp://{args.server}:22000"
+            if memory.ensure_device(local, answer["device_id"], args.server, [address]):
+                done.append(f"added {args.server} to this computer's File sync")
+            folder.mkdir(parents=True, exist_ok=True)
+            done += memory.ensure_folder(local, str(folder), [answer["device_id"]])
+            runner.say(f"Waiting for the first sync with {args.server}…")
+            if not memory.wait_for_sync(local, answer["device_id"]):
+                raise RuntimeError(f"File sync hasn't finished its first copy from {args.server} yet (is it on, and "
+                                   f"is port 22000 reachable over the tailnet?). Run this again in a minute: it carries on")
+    else:
+        need_env(ctx)
+        if "agents" not in enabled(ctx["modules"], env)[0]:
+            raise UsageError("say which server to join: ./homeserver agents connect SERVER (its tailnet name, as in "
+                             "ssh SERVER). On the server itself, turn the module on first: ./homeserver enable agents")
+        folder = memory.server_folder(env)
+        done += [] if dry else memory.share(env)
+
+    aside, nxt = [], []
+    assistants = memory.installed(home, os.environ)
+    if not assistants:
+        nxt.append("I found no assistant on this computer (Claude Code, Codex or OpenCode): open yours once, then run this again")
+    if dry:
+        runner.act(f"point {', '.join(assistants) or 'no assistant'} at the memory, instructions, skills and settings in {folder}")
+    else:
+        done += memory.stable_link(folder, home)
+        for one_dir, _ in memory.claude_homes(home):
+            linked, kept = memory.link_claude(folder, one_dir)
+            done, aside = done + linked, aside + kept
+        done += memory.ensure_block(folder / "CLAUDE.md")
+        linked, kept = memory.link_other_agents(folder, home, os.environ)
+        done, aside = done + linked, aside + kept
+        linked, own = memory.link_skills(folder, home, os.environ)
+        done += linked
+        for one_dir, one_json in memory.claude_homes(home):
+            done += memory.apply_claude_settings(folder, one_dir, one_json)
+        nxt += [f"{p} is a skill of your own with the name of a shared one, so I left it: delete it to get the "
+                "shared one" for p in own]
+    url = f"https://tasks.{tailnet}" if tailnet else ""
+    known = memory.known_vikunja_token(home, os.environ, url)
+    token = vikunja_token(args, known, ctx["ui"]) or known
+    if token and url and not dry:
+        added, manual = memory.add_mcp_everywhere(home, token, url, os.environ)
+        done += added
+        nxt += manual
+        try:
+            if memory.ensure_ideas(token, url):
+                done.append(f'made the "{memory.IDEAS}" list')
+        except OSError as e:  # urllib's HTTPError and URLError are OSErrors
+            nxt.append(f'The to-do lists didn\'t answer ({e}), so there may be no "{memory.IDEAS}" list yet: check '
+                       "the token and that they're up, then run this again")
+    elif not token:
+        nxt.append(f"To-do lists: make a token at {url or 'your to-do lists'} (Settings → API tokens, with projects and "
+                   "tasks), then run this again with: printf %s TOKEN | ./homeserver agents connect ... --vikunja-token -")
+    old = memory.old_memories(home / ".claude", folder)
+    if old:
+        nxt.append(f"{len(old)} older notes are still in Claude Code's per-folder memories (~/.claude/projects/*/memory): "
+                   "ask Claude to merge them into the shared memory")
+    if aside:
+        nxt.append("Kept aside because the shared copy differs: " + ", ".join(aside) + ". Merge what you want into the shared one")
+    if assistants:
+        nxt.append(f"Restart open assistant sessions ({', '.join(assistants)}): they read the memory when they start")
+    result = {"ok": True, "folder": str(folder), "done": done, "kept_aside": aside, "old_notes": len(old), "next": nxt}
+    if args.json:
+        return result
+    out, s = ctx["out"], ctx["out"].s
+    for line in done:
+        out.mark("ok", "success", line)
+    if not done and not dry:
+        out.mark("ok", "success", s.paint(f"Already connected: {folder}", "muted-foreground"))
+    out.write()
+    for line in nxt:
+        out.write(f"  {line}")
+    return result
+
+
+def parser():
+    p = Parser(prog="homeserver", description=__doc__, epilog=EXAMPLES,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    def flags(parser, default):
+        # Global flags work before or after the command (doctor --json). After it, an absent flag is
+        # suppressed so it doesn't undo one given before.
+        for names, text in ((["--json"], "print one JSON object on stdout; progress goes to stderr"),
+                            (["--dry-run"], "show what would change or run, change nothing"),
+                            (["--yes", "-y"], "never ask: keep the current modules, skip steps that ask"),
+                            (["--verbose", "-v"], "show the output of each step as it runs"),
+                            (["--no-color"], "no colors (also NO_COLOR=1)")):
+            parser.add_argument(*names, action="store_true", default=default, help=text)
+
+    flags(p, False)
+    p.add_argument("--version", action="store_true", help="print the version this folder is on")
+    p.add_argument("--contains", metavar="COMMIT", help="say whether the version this folder is on includes COMMIT; exit 1 if not")
+    common = Parser(add_help=False)
+    flags(common, argparse.SUPPRESS)
+    sub = p.add_subparsers(dest="command", metavar="command")
+
+    def add(name, fn, help_text, **kw):
+        s = sub.add_parser(name, help=help_text, description=help_text, parents=[common], **kw)
+        s.set_defaults(fn=fn)
+        return s
+
+    add("modules", cmd_modules, "list the modules, which are on, their extras and what each needs")
+    s = add("enable", cmd_enable, "turn modules on (and what they require): enable media automation+agent")
+    s.add_argument("modules", nargs="+", metavar="module[+extra]")
+    s = add("disable", cmd_disable, "turn modules or extras off")
+    s.add_argument("modules", nargs="+", metavar="module|extra")
+    s = add("new", cmd_new, "make your own module in local/stacks/NAME (updates never touch it)")
+    s.add_argument("name")
+    s.add_argument("--image", default="traefik/whoami:v1.12.0", help="the app's Docker image (default: a small test page)")
+    s.add_argument("--port", type=int, default=80, help="the port the app listens on inside its container (default 80)")
+    s = add("init", cmd_init, "first-time setup: .env, modules, folders, secrets and the prepare steps (re-runnable)")
+    s.add_argument("--modules", help="comma-separated, e.g. finance or media,automation+agent or all; "
+                                     "without it a terminal asks, a script keeps the current ones")
+    s.add_argument("--preset", help="start from a preset (./homeserver modules lists them), e.g. jellyfin; "
+                                    "--modules adds to it")
+    s.add_argument("--data", metavar="FOLDER", help="on a first run, the folder for the apps' data and your films, music and "
+                                                    "photos; without it a terminal asks, and a script takes /srv if you can "
+                                                    "write there, else ~/homeserver-data")
+    s.add_argument("--no-setup", action="store_true", help="skip the modules' prepare steps")
+    add("doctor", cmd_doctor, "check the host and .env for the enabled modules; exit 1 if anything is missing")
+    s = add("up", cmd_up, "make folders and secrets, check, then start or update the enabled modules")
+    s.add_argument("services", nargs="*", help="only these services")
+    s.add_argument("--force", action="store_true", help="start even if doctor finds errors")
+    s.add_argument("--remove-disabled", action="store_true", help="also stop and remove the containers of modules turned off")
+    add("down", cmd_down, "stop and remove every container (data stays)")
+    add("overview", cmd_overview, "the whole server at a glance: what's on, its health, memory, disks, updates, what needs a look")
+    add("status", cmd_status, "the containers and their health")
+    s = add("panel", cmd_panel, "a full-screen status panel that refreshes by itself: the host, each app, and what depends on what")
+    s.add_argument("--once", action="store_true", help="print one frame and exit")
+    s.add_argument("--every", type=int, default=5, metavar="SECONDS", help="how often it refreshes (default 5)")
+    s.add_argument("--offline", action="store_true", help="don't ask the outside providers whether they answer")
+    s.add_argument("--feed", metavar="PATH", help="draw the status another './homeserver --json panel --offline' gives: "
+                                                  "a file, or a Unix socket that answers with it")
+    s.add_argument("--blank", type=int, default=0, metavar="MINUTES", help="on the Linux console: the screen goes dark after "
+                                                                          "this long without a key press, and the panel rests")
+    s = add("setup", cmd_setup, "run the modules' setup steps (API configuration after 'up'); re-runnable")
+    s.add_argument("modules", nargs="*", help="only these modules (default: every enabled one)")
+    s.add_argument("--phase", choices=["prepare", "configure"], help="only one phase: prepare (before 'up') or configure (after)")
+    s.add_argument("--all", action="store_true", help="include the optional steps")
+    s.add_argument("--list", action="store_true", help="list the steps, run nothing")
+    s = add("env", cmd_env, "read or set .env values: env get [KEY], env set KEY VALUE|-")
+    s.add_argument("action", choices=["get", "set"])
+    s.add_argument("key", nargs="?")
+    s.add_argument("value", nargs="?")
+    add("urls", cmd_urls, "the tailnet addresses of the enabled modules, and how to sign in to each the first time")
+    s = add("signup", cmd_signup, "open the password manager's sign-up while you create your account, then close it again")
+    s.add_argument("--another", action="store_true", help="open it for one more person, when an account already exists")
+    s.add_argument("--minutes", type=int, default=15, help="close it after this long without a new account (default 15)")
+    s = add("phone", cmd_phone, "the phone apps for your modules; phone install puts them on a phone plugged in over USB")
+    s.add_argument("action", nargs="?", choices=["list", "install"], default="list")
+    s = add("update", cmd_update, "update to the newest version, rolled back if it doesn't start well")
+    s.add_argument("--check", action="store_true", help="only say whether there's a new version, and what's in it")
+    s.add_argument("--auto", choices=["on", "off"], help="whether the server updates itself (AUTO_UPDATE in .env)")
+    s = add("changes", cmd_changes, "what the last updates changed, version by version")
+    s.add_argument("--last", type=int, default=5, metavar="N", help="how many versions back (default 5)")
+    s = add("agents", cmd_agents, "one memory for your AI assistants (Claude Code, Codex, OpenCode): agents connect [SERVER] on each computer")
+    s.add_argument("action", nargs="?", choices=["connect", "share", "pair"], default="connect")
+    s.add_argument("server", nargs="?", help="connect: the server to join, by its tailnet name (as in ssh SERVER); "
+                                             "leave it out on the server itself")
+    s.add_argument("--folder", help="connect: use this folder on this computer as the memory, without syncing it")
+    s.add_argument("--path", help="connect SERVER: where this computer keeps its copy (default ~/.local/share/homeserver/agents)")
+    s.add_argument("--repo", default="homeserver", help="connect SERVER: the homeserver folder on the server (default ~/homeserver)")
+    s.add_argument("--vikunja-token", metavar="-", help="connect: - reads your to-do lists' API token from stdin "
+                                                        "(or set VIKUNJA_TOKEN)")
+    s.add_argument("--device", help=argparse.SUPPRESS)
+    s.add_argument("--name", help=argparse.SUPPRESS)
+    s.add_argument("--address", help=argparse.SUPPRESS)
+    add("bootstrap", cmd_bootstrap, "prepare a fresh Debian 13 host (Docker, Tailscale, host tweaks); uses sudo")
+    return p
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    try:
+        args = parser().parse_args(argv)
+    except UsageError as e:
+        if "--json" in argv:
+            print(json.dumps({"ok": False, "error": str(e)}))
+        else:
+            print(f"homeserver: {e}", file=sys.stderr)
+        return 2
+    if args.version or args.contains:
+        return print_version(args)
+    if not args.command and not (ROOT / ".env").exists():
+        if args.json:
+            print(json.dumps({"ok": True, "next": ["./homeserver init"]}))
+            return 0
+        print("Start here: ./homeserver init   (it asks what you want and sets it up)\n", file=sys.stderr)
+        parser().print_help(sys.stderr)
+        return 0
+    if not args.command:
+        args.command, args.fn = "overview", cmd_overview
+    env_path = ROOT / ".env"
+    tty = lambda stream: getattr(stream, "isatty", lambda: False)()
+    asks = ui.should_ask_background(os.environ, (tty(sys.stdin), tty(sys.stdout), tty(sys.stderr)), args.no_color, args.json)
+    light = ui.ask_background() if asks else None
+    term = ui.Term(ui.detect(os.environ, tty(sys.stderr), tty(sys.stdin), args.no_color, args.json, not args.yes, light),
+                   sys.stderr, args.verbose)
+    out = ui.Term(ui.detect(os.environ, tty(sys.stdout), no_color=args.no_color, plain=args.json, light=light), sys.stdout)
+
+    def fail(message, code):
+        if args.json:
+            print(json.dumps({"ok": False, "error": message}))
+        else:
+            term.mark("cancel" if term.rail else "fail", "destructive", f"homeserver: {message}")
+        return code
+
+    if as_root() and args.command != "bootstrap":
+        return fail(f"run it as your normal user, without sudo: ./homeserver {args.command}. As root, .env and every "
+                    "app's files would belong to root, and your own user could no longer read them. On a machine "
+                    "with only root, make a user first: adduser <name> && usermod -aG docker <name>", 2)
+    if args.command in LIVE_COMMANDS and linked_worktree():
+        return fail(f"{ROOT} is a git worktree, a second checkout: ./homeserver {args.command} here would replace or "
+                    "reconfigure the server that runs from the main checkout. Run it there, after merging.", 2)
+    try:
+        env = read_env(env_path)
+    except PermissionError:
+        return fail(f"I can't read {env_path}: it belongs to another user, as after a run with sudo. Take it back: "
+                    f"sudo chown $(id -u):$(id -g) {env_path}", 1)
+    ctx = {"modules": load_modules(), "presets": load_presets(), "env": env, "env_path": env_path,
+           "runner": Runner(args.dry_run, term), "ui": term, "out": out, "exit": 0}
+
+    try:
+        result = args.fn(args, ctx)
+    except KeyboardInterrupt:
+        if term.rail and not args.json:
+            term.outro(term.s.paint("Cancelled.", "muted-foreground"))
+            return 130
+        return fail("cancelled", 130)
+    except UsageError as e:
+        return fail(str(e), 2)
+    except PermissionError as e:
+        return fail(f"I can't write {e.filename}: only the admin (root) can. Run "
+                    f"sudo mkdir -p {e.filename} && sudo chown $(id -u):$(id -g) {e.filename}, or pick a folder "
+                    f"of yours in .env, as in ./homeserver env set APPDATA_DIR ~/homeserver-data", 1)
+    except BrokenPipeError:
+        raise
+    except (RuntimeError, OSError, subprocess.CalledProcessError) as e:
+        return fail(str(e), 1)
+    if args.json:
+        if isinstance(result, dict) and args.dry_run:
+            result["dry_run"] = True
+        print(json.dumps({"ok": ctx["exit"] == 0, **(result or {})}, indent=2))
+    return ctx["exit"]
+
+
+if __name__ == "__main__":
+    try:
+        code = main()
+        sys.stdout.flush()
+    except BrokenPipeError:  # the reader went away, as in | head: not an error
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        code = 0
+    except Exception as e:  # a bug: --json still answers with one object, and the traceback goes to stderr
+        if "--json" not in sys.argv[1:]:
+            raise
+        traceback.print_exc()
+        print(json.dumps({"ok": False, "error": f"unexpected error: {e!r}"}))
+        code = 1
+    sys.exit(code)

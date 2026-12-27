@@ -1,0 +1,38 @@
+title = "Photos"
+icon = "📸"
+group = "Your own things"
+tagline = "Your photos, searchable like Google Photos"
+summary = "Browse your photo folder as a timeline and search it by face, place or thing. Your photos stay where they are. Uses Immich."
+recommends = ["backups"]
+env = ["PHOTOS_DIR"]
+urls = ["https://photos.${TS_TAILNET}"]
+signin = "The email and password that setup made are IMMICH_EMAIL and IMMICH_PASSWORD in .env: ./homeserver env get IMMICH_PASSWORD prints one."
+
+[[setup]]
+when = "prepare"
+run = "make photos-prepare"
+does = "Prepare the photo library"
+
+[[setup]]
+when = "configure"
+run = "make photos-init"
+does = "Create your photos account and add your folder"
+
+[[setup]]
+when = "configure"
+run = "make photos-backup"
+needs = ["backups"]
+does = "Include the photo library in backups"
+
+[[phone]]
+name = "Immich"
+package = "app.alextran.immich"
+then = "open it, enter https://photos.${TS_TAILNET} and sign in, then turn on backup for your camera album and let the app run in the background."
+
+# What ./homeserver panel shows for this module (docs/cli.md, "The status board").
+[[parts]]
+id = "gallery"
+group = "Photos"
+name = "Gallery"
+containers = ["immich-server", "immich-machine-learning", "immich-redis", "immich-postgres"]
+needs = ["network"]

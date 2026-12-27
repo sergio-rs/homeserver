@@ -1,0 +1,27 @@
+title = "File sync"
+icon = "🔄"
+group = "Your own things"
+tagline = "Folders kept in sync between your phone and the server"
+summary = "Pick a folder on your phone or computer, and a copy stays on the server, updated as it changes, like the backups of your 2FA app. Uses Syncthing."
+recommends = ["backups"]
+private_dirs = ["${APPDATA_DIR}/syncthing"]
+dirs = ["${APPDATA_DIR}/syncthing/config", "${APPDATA_DIR}/syncthing/data"]
+urls = ["https://sync.${TS_TAILNET}"]
+
+[[setup]]
+when = "configure"
+run = "make sync-init"
+does = "Keep File sync private, with a login for its page"
+
+[[phone]]
+name = "Syncthing"
+package = "com.github.catfriend1.syncthingfork"
+then = "add this server as a device: its ID is under Actions → Show ID at https://sync.${TS_TAILNET}. Then turn on Autostart, in its Settings → Behaviour: it's off at first, and without it nothing syncs after the phone restarts."
+
+# What ./homeserver panel shows for this module (docs/cli.md, "The status board").
+[[parts]]
+id = "sync"
+group = "System"
+name = "File sync"
+containers = ["syncthing"]
+needs = ["network"]

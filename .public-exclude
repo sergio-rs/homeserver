@@ -1,0 +1,7 @@
+# Paths the public repo leaves out (scripts/public-export.py): one server's own setup and notes.
+# Shell globs from the repo root; a rule ending in / is a whole folder. Everything of the owner's
+# goes in local/ (scripts, tests, notes); the two others sit at the root because Claude Code and
+# Docker Compose read them there. tests/test_public_exclude.py refuses any other line.
+.claude/
+compose.override.yaml
+local/

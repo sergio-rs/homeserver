@@ -1,0 +1,73 @@
+# A real install on a fresh runner, the way a person does it, from the files the public repo gets
+# (this commit minus .public-exclude): scripts/ci-install.sh runs init, up and a wait until every
+# container is healthy, for the presets a runner can hold. Weekly, after
+# Renovate's Saturday pull requests, and by hand. The setup steps aren't run: they reach the apps
+# over the tailnet, which a runner isn't on.
+#
+# update: once a release exists, it installs the current release, then updates to this commit with
+# ./homeserver update (scripts/deploy.py, its health check and rollback included).
+name: Install
+
+on:
+  schedule:
+    - cron: "17 11 * * 6"
+  workflow_dispatch:
+  pull_request:
+    paths: [".github/workflows/install.yml", "scripts/ci-install.sh"]
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [jellyfin, 'all-in-one,backups']  # backups: what init offers for a second disk
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: The files a person clones (scripts/public-export.py), as a repo with one commit
+        run: |
+          scripts/public-export.py export "$RUNNER_TEMP/mirror"
+          git -C "$RUNNER_TEMP/mirror" init -q
+          git -C "$RUNNER_TEMP/mirror" add -A
+          git -C "$RUNNER_TEMP/mirror" -c user.name=ci -c user.email=ci@invalid commit -qm mirror
+      - name: Room for the images, which the runner's own toolchains take (Jellyfin wants 2 GiB free)
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift /opt/ghc /opt/hostedtoolcache
+          df -h / | tail -1
+      - run: |
+          "$RUNNER_TEMP/mirror/scripts/ci-install.sh" ${{ matrix.preset }}
+          df -h / | tail -1
+
+  update:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - name: Is there a release to update from
+        id: stable
+        run: |
+          git fetch -q origin stable && echo "found=true" >> "$GITHUB_OUTPUT" || echo "No release yet, so nothing to update from."
+      - name: Install the current release
+        if: steps.stable.outputs.found
+        run: |
+          git branch -f stable FETCH_HEAD
+          git clone -q --branch stable "$GITHUB_WORKSPACE" /tmp/server
+          cd /tmp/server && git checkout -q -B main
+          scripts/ci-install.sh jellyfin
+      - name: Update to this commit, as a person would
+        if: steps.stable.outputs.found
+        run: |
+          # The main channel: this commit is no release, so nothing signed it, and the releases
+          # channel would refuse it.
+          git branch -f deployable HEAD
+          cd /tmp/server
+          ./homeserver env set UPDATE_CHANNEL main
+          ./homeserver --json update | tee /tmp/update.json
+          python3 -c 'import json, sys; s = json.load(open("/tmp/update.json"))["status"]; sys.exit(s not in ("updated", "up to date"))'
+          scripts/ci-install.sh wait

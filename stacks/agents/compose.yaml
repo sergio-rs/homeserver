@@ -1,0 +1,4 @@
+# Shared AI memory: no container of its own. The memory is a folder in File sync
+# (stacks/sync), shared by `./homeserver agents share` and joined from each computer with
+# `./homeserver agents connect`. docs/runbook.md, "Shared AI memory".
+services: {}

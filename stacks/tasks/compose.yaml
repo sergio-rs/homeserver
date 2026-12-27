@@ -1,0 +1,51 @@
+# Vikunja (to-dos with repeats and reminders), https://tasks.<tailnet>, tailnet only. Its MCP server
+# (Settings → MCP) lets an AI assistant read and edit the tasks; CalDAV syncs them to Tasks.org on
+# the phone. docs/runbook.md, "To-do lists".
+
+# Cap container logs (Docker's json-file default grows without limit).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+services:
+  vikunja:
+    profiles: [tasks]
+    image: vikunja/vikunja:2.9.1@sha256:16a1048ae97df4a591b5f58e7481445c96a1fbc66bf63c0d76533259612f200a
+    container_name: vikunja
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    memswap_limit: 256m
+    logging: *logging
+    restart: unless-stopped
+    user: ${PUID}:${PGID}
+    environment:
+      VIKUNJA_SERVICE_PUBLICURL: https://tasks.${TS_TAILNET}/
+      # Signs the login sessions; without it they end at every restart.
+      VIKUNJA_SERVICE_SECRET: ${VIKUNJA_SECRET:-}
+      VIKUNJA_SERVICE_TIMEZONE: ${TZ}
+      # One user, made with the CLI (runbook); nobody else signs up.
+      VIKUNJA_SERVICE_ENABLEREGISTRATION: "false"
+      # TSDProxy reaches it from the Docker host (a bridge gateway address).
+      VIKUNJA_SERVICE_IPEXTRACTIONMETHOD: xff
+      VIKUNJA_SERVICE_TRUSTEDPROXIES: 172.16.0.0/12,192.168.0.0/16,10.0.0.0/8
+      # SQLite (the image's default, /db/vikunja.db) and attachments, both in appdata for Backrest.
+      VIKUNJA_DATABASE_TYPE: sqlite
+    volumes:
+      - ${APPDATA_DIR}/vikunja/db:/db
+      - ${APPDATA_DIR}/vikunja/files:/app/vikunja/files
+    networks: [proxy]
+    labels:
+      tsdproxy.enable: "true"
+      tsdproxy.name: tasks
+      tsdproxy.port.1: 443/https:3456/http
+    healthcheck:
+      test: ["CMD", "/app/vikunja/vikunja", "healthcheck"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+
+networks:
+  proxy:
+    external: true

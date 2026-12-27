@@ -1,0 +1,35 @@
+# TSDProxy v2: gives every labelled container its own tailnet machine and HTTPS name
+# (https://<tsdproxy.name>.<tailnet>.ts.net). Docs: https://almeidapaulopt.github.io/tsdproxy/
+defaultProxyProvider: default
+
+docker:
+  local:
+    # monitoring-docker-proxy (stacks/core): Docker's API, read only, on this machine's loopback.
+    host: tcp://127.0.0.1:2375
+    # TSDProxy is on the host's network and the services publish no host ports, so always target
+    # the container's internal IP, whichever Docker network it is on.
+    targetHostname: 127.0.0.1
+    tryDockerInternalNetwork: true
+    defaultProxyProvider: default
+    autoRestart: true
+    healthCheckEnabled: true
+
+tailscale:
+  providers:
+    default:
+      # Reusable auth key, tagged tag:homeserver (tagged nodes don't expire). See docs/runbook.md.
+      authKeyFile: /run/secrets/ts_authkey
+      controlUrl: https://controlplane.tailscale.com
+  dataDir: /data/
+
+http:
+  # TSDProxy runs on the host's network. In Docker it listens on 0.0.0.0 whatever this says, so
+  # the firewall from scripts/bootstrap-host.sh keeps the dashboard to this machine.
+  hostname: 127.0.0.1
+  port: 8080
+
+log:
+  level: info
+  json: false
+
+proxyAccessLog: true

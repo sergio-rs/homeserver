@@ -1,0 +1,130 @@
+# Phone alerts: ntfy (the ops profile), with Uptime Kuma availability (uptime) and Beszel host/container
+# metrics (metrics), each an app of its own that comes on with the module.
+# Cap container logs (Docker's json-file default grows without limit).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+services:
+  uptime-kuma:
+    profiles: [uptime]
+    image: louislam/uptime-kuma:2.5.13@sha256:d4cc60d8f4f2b103425ae4206ddbb2f2cc8f01b3280c7b9f9b4f1a5dc9eb279e
+    container_name: uptime-kuma
+    security_opt: [no-new-privileges:true]
+    mem_limit: 768m
+    memswap_limit: 768m
+    logging: *logging
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ}
+      UPTIME_KUMA_DB_TYPE: sqlite
+    volumes:
+      - ${APPDATA_DIR}/uptime-kuma:/app/data
+      - ../../scripts/monitoring-kuma.cjs:/setup/monitoring-kuma.cjs:ro
+      - ../../config/monitoring/monitors.json:/setup/monitors.json:ro
+    # The one app that also joins the networks of what must stay out of the others' reach
+    # (compose.yaml), to ask each whether it answers.
+    networks: [proxy, backups, vault, finance, photos, documents, soulseek]
+    labels:
+      tsdproxy.enable: "true"
+      tsdproxy.name: uptime
+      tsdproxy.port.1: 443/https:3001/http
+
+  # Phone notifications (ntfy app). Tailnet-only; the upstream relay at ntfy.sh only carries
+  # "new message" pings for instant delivery, never the text.
+  ntfy:
+    profiles: [ops]
+    image: binwiederhier/ntfy:v2.39.0@sha256:0d9454429e6ae94723076da75068319e9ad6a9a0d1a4cf73004ba9f21a48e16d
+    container_name: ntfy
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    memswap_limit: 512m
+    logging: *logging
+    restart: unless-stopped
+    user: ${PUID}:${PGID}
+    command: serve
+    environment:
+      TZ: ${TZ}
+      NTFY_BASE_URL: https://ntfy.${TS_TAILNET}
+      NTFY_LISTEN_HTTP: :8080
+      NTFY_CACHE_FILE: /var/cache/ntfy/cache.db
+      NTFY_CACHE_DURATION: 168h
+      NTFY_BEHIND_PROXY: "true"
+      NTFY_UPSTREAM_BASE_URL: https://ntfy.sh
+    volumes:
+      - ${APPDATA_DIR}/ntfy:/var/cache/ntfy
+    networks: [proxy]
+    labels:
+      tsdproxy.enable: "true"
+      tsdproxy.name: ntfy
+      tsdproxy.port.1: 443/https:8080/http
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8080/v1/health"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+
+  beszel:
+    profiles: [metrics]
+    image: henrygd/beszel:0.21.2@sha256:b0be90bd4aee2993fde763032a5098ce4386fba43cfe5031ec017b8d9e8c97a2
+    container_name: beszel
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    memswap_limit: 512m
+    logging: *logging
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ}
+      APP_URL: https://metrics.${TS_TAILNET}
+      USER_EMAIL: ${BESZEL_EMAIL:-}
+      USER_PASSWORD: ${BESZEL_PASSWORD:-}
+      CHECK_UPDATES: "false"
+      CONTAINER_DETAILS: "false"
+    volumes:
+      - ${APPDATA_DIR}/beszel/data:/beszel_data
+      - ${APPDATA_DIR}/beszel/socket:/beszel_socket
+    networks: [proxy]
+    labels:
+      tsdproxy.enable: "true"
+      tsdproxy.name: metrics
+      tsdproxy.port.1: 443/https:8090/http
+
+  beszel-agent:
+    profiles: [metrics]
+    image: henrygd/beszel-agent:0.21.2@sha256:343254226ae57a5cc6f8c23c755b1464730aba2abc7043116a2e222711ec6e1a
+    container_name: beszel-agent
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    memswap_limit: 512m
+    logging: *logging
+    restart: unless-stopped
+    user: ${PUID}:${PGID}
+    # Host network counters; the agent listens on a Unix socket, with no TCP listener.
+    network_mode: host
+    environment:
+      LISTEN: /beszel_socket/beszel.sock
+      KEY_FILE: /run/secrets/beszel-key
+      TOKEN_FILE: /run/secrets/beszel-token
+      DOCKER_HOST: http://127.0.0.1:2375
+      FILESYSTEM: /var/lib/beszel-agent
+      SKIP_GPU: "true"
+      SKIP_SYSTEMD: "true"
+    volumes:
+      - ${APPDATA_DIR}/beszel/agent:/var/lib/beszel-agent
+      - ${APPDATA_DIR}/beszel/socket:/beszel_socket
+      - ${APPDATA_DIR}/beszel/agent/key.pub:/run/secrets/beszel-key:ro
+      - ${APPDATA_DIR}/beszel/agent/token:/run/secrets/beszel-token:ro
+      # An empty folder supplies filesystem stats without exposing personal files.
+      - type: bind
+        source: ${MEDIA_DRIVE}/.beszel
+        target: /extra-filesystems/media
+        read_only: true
+        bind:
+          create_host_path: false
+    depends_on: [monitoring-docker-proxy]  # in stacks/core: TSDProxy reads it too
+
+networks:
+  proxy:
+    external: true

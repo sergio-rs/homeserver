@@ -1,0 +1,124 @@
+# A GitHub Actions runner for one private repository (CI_RUNNER_REPO), so its CI stops spending paid
+# minutes. Workflows pick it with `runs-on: homeserver`. docs/runbook.md, "CI runner".
+#
+# Private repositories only: a runner runs whatever the workflow says, and on a public repo a fork's
+# pull request could ask for it. So a job gets as little of the server as a stranger's code should:
+#
+# - The GitHub token (CI_RUNNER_TOKEN) is only in ci-runner-register, where no job runs. A runner
+#   asks it for a registration token each time it starts; it refuses a repository that isn't private.
+# - No Docker socket, and a network of its own per runner whose bridge has a fixed name (hs-ci…),
+#   which the host's firewall (scripts/bootstrap-host.sh) keeps off the home network, the tailnet,
+#   the other containers and the server itself. Jobs still reach the internet, and resolve names at
+#   public DNS servers because the router's is out of reach.
+#
+# The checkout, node_modules and tool caches live in the container and go when it's recreated.
+
+# Cap container logs (Docker's json-file default grows without limit).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+x-dns: &dns [1.1.1.1, 8.8.8.8]
+
+services:
+  ci-runner-register:
+    profiles: [ci-runner, second-repo]
+    build: .
+    image: homeserver-ci-runner
+    container_name: ci-runner-register
+    logging: *logging
+    restart: unless-stopped
+    mem_limit: 64m
+    memswap_limit: 64m
+    cpu_shares: 256
+    entrypoint: [/usr/local/bin/register.sh]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks: [ci-register]
+    dns: *dns
+    environment:
+      ACCESS_TOKEN: ${CI_RUNNER_TOKEN:-}
+      CI_RUNNER_REPO: ${CI_RUNNER_REPO:-}
+      CI_RUNNER_2_REPO: ${CI_RUNNER_2_REPO:-}
+    volumes:
+      - ci-runner-registration:/registration/1
+      - ci-runner-2-registration:/registration/2
+
+  ci-runner:
+    profiles: [ci-runner]
+    build: .
+    image: homeserver-ci-runner
+    container_name: ci-runner
+    logging: *logging
+    restart: unless-stopped
+    depends_on: [ci-runner-register]
+    # One job at a time. A large web build with browser tests was OOM-killed at 5 GB. It loses to
+    # every other container when the CPU is busy (cpu_shares is 1024 for them).
+    mem_limit: 9g
+    memswap_limit: 9g
+    # Threads by cpuset, not a cpus quota: with a quota, Node and test runners still see every thread,
+    # start a worker per thread and time out on the throttled CPU.
+    cpuset: ${CI_RUNNER_CPUS:-0}
+    cpu_shares: 256
+    shm_size: 2g
+    networks: [ci-jobs]
+    dns: *dns
+    environment:
+      REPO_URL: https://github.com/${CI_RUNNER_REPO:-}
+      RUNNER_SCOPE: repo
+      RUNNER_NAME: homeserver
+      LABELS: homeserver
+      # GitHub's own layout. actions/cache stores a path outside the workspace (~/.cache, tool
+      # folders in ~) relative to it, so another depth extracts it to the wrong folder.
+      RUNNER_WORKDIR: /home/runner/work
+      RUN_AS_ROOT: "false"
+      DISABLE_AUTO_UPDATE: "true"
+    volumes:
+      - ci-runner-registration:/registration
+
+  # The second-repo extra: the same runner for CI_RUNNER_2_REPO, sized for a single short job (a
+  # small project's lint, test and build), so that repo's jobs don't wait behind the first one's.
+  ci-runner-2:
+    profiles: [second-repo]
+    build: .
+    image: homeserver-ci-runner
+    container_name: ci-runner-2
+    logging: *logging
+    restart: unless-stopped
+    depends_on: [ci-runner-register]
+    mem_limit: 4g
+    memswap_limit: 4g
+    cpuset: ${CI_RUNNER_2_CPUS:-0}
+    cpu_shares: 256
+    shm_size: 1g
+    networks: [ci-jobs-2]
+    dns: *dns
+    environment:
+      REPO_URL: https://github.com/${CI_RUNNER_2_REPO:-}
+      RUNNER_SCOPE: repo
+      RUNNER_NAME: homeserver
+      LABELS: homeserver
+      RUNNER_WORKDIR: /home/runner/work
+      RUN_AS_ROOT: "false"
+      DISABLE_AUTO_UPDATE: "true"
+    volumes:
+      - ci-runner-2-registration:/registration
+
+volumes:
+  ci-runner-registration: {}
+  ci-runner-2-registration: {}
+
+# The firewall rule matches these bridge names (iifname "hs-ci*").
+networks:
+  ci-jobs:
+    driver_opts:
+      com.docker.network.bridge.name: hs-ci
+  ci-jobs-2:
+    driver_opts:
+      com.docker.network.bridge.name: hs-ci-2
+  ci-register:
+    driver_opts:
+      com.docker.network.bridge.name: hs-ci-reg

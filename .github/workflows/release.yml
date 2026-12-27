@@ -1,0 +1,67 @@
+# Publishes a release when a version tag is pushed (scripts/release.sh makes one: v1.0.0, v1.0.1,
+# v1.1.0-beta.1), and moves the branches servers follow (scripts/deploy.py): `beta` to every
+# release, `stable` to the final ones only. So a tag reaches a server only after this checks it: a
+# version newer than every other tag (scripts/version.py), on main, at or behind `deployable` (every
+# CI check passed on it), not behind what a channel already has, and signed by a key that the versions
+# the channels are on trust (config/release-signers there, not in the tag), as the servers check it.
+# This stops a tag pushed without the key before anyone sees a release. It is no wall against someone who
+# can change this file too: each server's own check is that.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency: release
+
+jobs:
+  release:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - name: The tag is the newest version, signed, on a commit CI passed, ahead of every channel
+        run: |
+          tag=$GITHUB_REF_NAME
+          scripts/version.py check "$tag" 2> "$RUNNER_TEMP/problem" ||
+            { echo "::error::$(cat "$RUNNER_TEMP/problem"). Delete it: git push origin :$tag"; exit 1; }
+          # The tag as it was pushed: a checkout may leave a plain tag in its place, without the signature.
+          git fetch -q --force origin "refs/tags/$tag:refs/tags/$tag"
+          [[ $(git rev-parse "refs/tags/$tag^{commit}") == $(git rev-parse HEAD) ]] ||
+            { echo "::error::$tag moved to another commit while this ran"; exit 1; }
+          git fetch -q origin deployable
+          git merge-base --is-ancestor HEAD FETCH_HEAD ||
+            { echo "::error::$tag isn't on a commit CI passed on main (deployable). Delete it: git push origin :$tag"; exit 1; }
+          heads=$(git ls-remote --heads origin refs/heads/stable refs/heads/beta)
+          trusted=()
+          for branch in stable beta; do
+            [[ $heads == *"refs/heads/$branch"* ]] || continue  # no release has reached it yet
+            git fetch -q origin "refs/heads/$branch"
+            git merge-base --is-ancestor FETCH_HEAD HEAD ||
+              { echo "::error::$tag is older than the release $branch is on"; exit 1; }
+            trusted+=("$(git rev-parse FETCH_HEAD)")
+          done
+          scripts/version.py signed "$tag" "${trusted[@]}" 2> "$RUNNER_TEMP/problem" ||
+            { echo "::error::$(cat "$RUNNER_TEMP/problem"). Delete it: git push origin :$tag"; exit 1; }
+      - name: Publish the release, with the merged pull requests as its notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$GITHUB_REF_NAME
+          options=(--verify-tag --generate-notes --title "$tag")
+          previous=$(scripts/version.py previous "$tag")
+          [[ -z $previous ]] || options+=(--notes-start-tag "$previous")
+          ! scripts/version.py prerelease "$tag" || options+=(--prerelease)
+          gh release create "$tag" "${options[@]}"
+      - name: Move the channels' branches here
+        run: |
+          for branch in $(scripts/version.py channels "$GITHUB_REF_NAME"); do
+            git push origin "HEAD:refs/heads/$branch"
+          done

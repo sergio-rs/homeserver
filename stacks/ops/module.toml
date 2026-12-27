@@ -1,0 +1,43 @@
+title = "Phone alerts"
+icon = "🔔"
+group = "Looking after the server"
+tagline = "A ping on your phone when something stops working"
+summary = "Your phone tells you when an app stops working, and a page shows how the server is doing."
+dirs = ["${APPDATA_DIR}/ntfy"]
+urls = ["https://ntfy.${TS_TAILNET}"]
+signin = "No account: the ntfy app on your phone subscribes to your server's address."
+
+# Apps of their own that come on with the module (default = true); each can be turned off alone.
+[extras]
+uptime = { icon = "📈", title = "Uptime checks", tagline = "A ping when an app stops answering (Uptime Kuma)", summary = "Uptime checks: a ping when an app stops answering (Uptime Kuma)", default = true, url = "https://uptime.${TS_TAILNET}", signin = "The user and password that setup made are KUMA_USER and KUMA_PASSWORD in .env: ./homeserver env get KUMA_PASSWORD prints one." }
+metrics = { icon = "📊", title = "Server metrics", tagline = "A page with memory, disk and each app's use (Beszel)", summary = "A page with the server's memory, disk and each app's use (Beszel)", default = true, url = "https://metrics.${TS_TAILNET}", signin = "The email and password that setup made are BESZEL_EMAIL and BESZEL_PASSWORD in .env: ./homeserver env get BESZEL_PASSWORD prints one." }
+
+[[setup]]
+when = "prepare"
+run = "make monitoring-prepare"
+does = "Prepare the uptime checks"
+
+[[setup]]
+when = "configure"
+run = "make monitoring-init"
+does = "Watch every app and ping you when one stops"
+
+[[phone]]
+name = "ntfy"
+package = "io.heckel.ntfy"
+then = "add a subscription on another server, https://ntfy.${TS_TAILNET}, to the topic ${NTFY_TOPIC:-homeserver}, so alerts reach the phone, and to ${NTFY_TODO_TOPIC:-homeserver-todo} for things to do when you have time."
+
+# What ./homeserver panel shows for this module (docs/cli.md, "The status board").
+[[parts]]
+id = "alerts"
+group = "System"
+name = "Alerts"
+containers = ["ntfy"]
+needs = ["network"]
+
+[[parts]]
+id = "monitoring"
+group = "System"
+name = "Monitoring"
+containers = ["uptime/uptime-kuma", "metrics/beszel", "metrics/beszel-agent"]
+needs = ["network"]

@@ -1,0 +1,90 @@
+# Media: Jellyfin (movies & series, hardware transcoding on an Intel or AMD iGPU).
+# Cap container logs (Docker's json-file default grows without limit).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+x-media: &media
+  type: bind
+  read_only: true
+  bind:
+    # Fail instead of creating empty folders if the media drive isn't mounted.
+    create_host_path: false
+
+# Real-Debrid symlink library (the Requests module) and the mount its links point to. Same paths as in
+# stacks/automation so the symlinks resolve.
+x-library: &library
+  type: bind
+  source: ${LIBRARY_DIR}
+  target: ${LIBRARY_DIR}
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-debrid: &debrid
+  type: bind
+  source: ${DEBRID_MOUNT}
+  target: ${DEBRID_MOUNT}
+  read_only: true
+  bind:
+    propagation: rslave
+    create_host_path: false
+
+services:
+  jellyfin:
+    profiles: [media]
+    image: jellyfin/jellyfin:12.4@sha256:fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771
+    container_name: jellyfin
+    security_opt: [no-new-privileges:true]
+    # Worst seen: 911 MB transcoding, plus up to 1.3 GB per playback start: ffmpeg probes up to 1 GB
+    # of a file with many tracks (AoT GapMoe: 4 audio, 10 subtitles), and at 2g it was OOM-killed.
+    # Plus up to 4 GB of transcode segments in RAM (the tmpfs below counts against this limit).
+    mem_limit: 7g
+    memswap_limit: 7g
+    logging: *logging
+    restart: unless-stopped
+    user: ${PUID}:${PGID}
+    group_add:
+      # Host "render" group, so ffmpeg can open the GPU.
+      - ${RENDER_GID}
+    # GPU access: the host's /dev/dri as-is (real node names + stable by-path links, which the
+    # VA driver needs), limited to DRM devices. Jellyfin is pointed at ${QSV_DEVICE}.
+    device_cgroup_rules:
+      - c 226:* rmw
+    environment:
+      TZ: ${TZ}
+      JELLYFIN_PublishedServerUrl: https://jellyfin.${TS_TAILNET}
+    volumes:
+      - ${APPDATA_DIR}/jellyfin/config:/config
+      - ${APPDATA_DIR}/jellyfin/cache:/cache
+      # Transcode segments in RAM, not on the nearly full disk: media-init turns on segment deletion
+      # (12 min kept, 3 min ahead), about 1-2 GB per stream, so 4 GB holds two at once.
+      - type: tmpfs
+        target: /cache/transcodes
+        tmpfs:
+          size: 4294967296
+          mode: 01777  # Compose's default is 755 root: Jellyfin (PUID) couldn't write it and didn't start
+      - /dev/dri:/dev/dri
+      - <<: *media
+        source: ${MOVIES_DIR}
+        target: /media/movies
+      - <<: *media
+        source: ${SERIES_DIR}
+        target: /media/series
+      - <<: *media
+        source: ${ANIME_DIR}
+        target: /media/anime
+      - *library
+      - *debrid
+    networks:
+      - proxy
+    labels:
+      tsdproxy.enable: "true"
+      tsdproxy.name: jellyfin
+      tsdproxy.port.1: 443/https:8096/http
+
+networks:
+  proxy:
+    external: true

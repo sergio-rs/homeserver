@@ -1,0 +1,99 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Pull requests for new versions of the pinned images (compose files and Dockerfiles): every minor and patch update in one pull request a week (CI runs once for them all), each major and each group below (Immich, Beszel, Vaultwarden, Home Assistant) in its own. Images and GitHub Actions are pinned by digest next to their tag (a tag can be moved to other contents, a digest can't). A release waits 3 days before its pull request, so a broken one is usually fixed first; only Docker Hub gives release dates, so images on GHCR don't wait, and security fixes never do. Only image rebuilds (a new digest for the same tag) merge by themselves; everything else waits for you: read the release notes and merge. What CI passes on main is deployed by itself (docs/runbook.md, 'Updating').",
+  "extends": ["config:recommended", ":dependencyDashboard", ":disableRateLimiting", "group:allNonMajor", "docker:pinDigests", "helpers:pinGitHubActionDigests"],
+  "timezone": "Europe/Madrid",
+  "schedule": ["before 9am on saturday"],
+  "labels": ["update"],
+  "minimumReleaseAge": "3 days",
+  "minimumReleaseAgeBehaviour": "timestamp-optional",
+  "vulnerabilityAlerts": { "labels": ["update", "security"], "schedule": ["at any time"], "minimumReleaseAge": null },
+  "customManagers": [
+    {
+      "description": "The scanners CI and the security workflow run as images.",
+      "customType": "regex",
+      "managerFilePatterns": ["/^\\.github/workflows/(ci|security)\\.yml$/"],
+      "matchStrings": ["(?<depName>zricethezav/gitleaks|aquasec/trivy|rhysd/actionlint):(?<currentValue>v?\\d[^\\s\"]*)"],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "description": "The image `./homeserver new` gives a module of your own.",
+      "customType": "regex",
+      "managerFilePatterns": ["/^homeserver$/"],
+      "matchStrings": ["(?<depName>traefik/whoami):(?<currentValue>v?\\d[^\\s\"]*)"],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "description": "The Renovate version CI checks this file with: behind the one that runs, it refuses options the newer one takes.",
+      "customType": "regex",
+      "managerFilePatterns": ["/^\\.github/workflows/ci\\.yml$/"],
+      "matchStrings": ["--package (?<depName>renovate)@(?<currentValue>\\d+)"],
+      "datasourceTemplate": "npm"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Locally built images have no registry to check.",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["homeserver-*"],
+      "enabled": false
+    },
+    {
+      "description": "Immich's server and machine learning must run the same version.",
+      "matchPackageNames": ["ghcr.io/immich-app/immich-server", "ghcr.io/immich-app/immich-machine-learning"],
+      "groupName": "Immich"
+    },
+    {
+      "description": "Immich's database and cache follow Immich's own compose file, not the newest tag.",
+      "matchPackageNames": ["ghcr.io/immich-app/postgres", "valkey/valkey"],
+      "enabled": false
+    },
+    {
+      "description": "Kavita's LinuxServer tags mix three and four version parts (v0.9.1.4-ls133, v0.9.2-ls137) and change the -lsN suffix on every rebuild. Docker versioning only offers a tag with the same number of parts and the same suffix, so it offered nothing; loose versioning orders them, and only vX.Y.Z[.W]-lsN tags count.",
+      "matchPackageNames": ["lscr.io/linuxserver/kavita"],
+      "versioning": "loose",
+      "allowedVersions": "/^v\\d+(\\.\\d+){2,3}-ls\\d+$/"
+    },
+    {
+      "description": "Beszel's hub and agent are updated together.",
+      "matchPackageNames": ["henrygd/beszel", "henrygd/beszel-agent"],
+      "groupName": "Beszel"
+    },
+    {
+      "description": "Vaultwarden on its own, never in the weekly batch: read its release notes, then take a copy first (runbook 'Passwords (Vaultwarden)').",
+      "matchPackageNames": ["vaultwarden/server"],
+      "groupName": "Vaultwarden"
+    },
+    {
+      "description": "Home Assistant's monthly releases (2026.12…) look like minor updates but carry breaking changes: its own pull request; read the release blog's 'Backward-incompatible changes'.",
+      "matchPackageNames": ["ghcr.io/home-assistant/home-assistant"],
+      "groupName": "Home Assistant"
+    },
+    {
+      "description": "Image rebuilds (same tag, new digest): one pull request that Renovate merges itself once every check passes; a bad one is rolled back by the deploy's health check. Not GitHub Actions: a moved action tag is what their digest pin guards against.",
+      "matchDatasources": ["docker"],
+      "matchUpdateTypes": ["digest"],
+      "groupName": "image rebuilds",
+      "groupSlug": "image-rebuilds",
+      "automerge": true,
+      "platformAutomerge": false
+    },
+    {
+      "description": "Python (arr-recovery's and the search adapter's base image, and CI's setup-python): stay on 3.13 until tested on a newer one.",
+      "matchDepNames": ["python"],
+      "matchUpdateTypes": ["major", "minor"],
+      "enabled": false
+    },
+    {
+      "description": "Backrest's pg_dump stays on Immich's Postgres major (14): a newer client's dump doesn't restore into 14.",
+      "matchPackageNames": ["postgres"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
+    },
+    {
+      "description": "Major versions often change APIs the init scripts use (Seerr 3.5 did): their own label, so they stand out.",
+      "matchUpdateTypes": ["major"],
+      "addLabels": ["major"]
+    }
+  ]
+}

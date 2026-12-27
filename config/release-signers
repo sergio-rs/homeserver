@@ -1,0 +1,10 @@
+# The keys that may sign a release, one per line, in ssh-keygen's allowed-signers format:
+#
+#   releases namespaces="git" ssh-ed25519 AAAA...
+#
+# A server on the releases channel installs a release only when its tag is signed by a key listed in
+# this file as its installed version has it (scripts/deploy.py), never as the new version has it. So
+# a new key goes in with a release the current key signs, and signs the releases after that one; the
+# old key's line is removed in a later release. The private half of a key stays on the maintainer's
+# computer and is never uploaded anywhere (scripts/public-export.py says how to make one).
+releases namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDesxeYuu3ltcNEfIKqfUP4YxBHOjWyHDwUBvIeerd1F

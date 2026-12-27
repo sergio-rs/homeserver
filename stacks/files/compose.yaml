@@ -1,0 +1,53 @@
+# FileBrowser Quantum (your files in the browser), https://files.<tailnet>, tailnet only.
+# It shows DOCUMENTS_DIR, the folder Backups already keeps: upload, download, preview, and a link
+# to one file or folder for anyone on your tailnet. docs/runbook.md, "Files".
+
+# Cap container logs (Docker's json-file default grows without limit).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+services:
+  filebrowser:
+    profiles: [files]
+    image: gtstef/filebrowser:2.1.1-stable@sha256:a4b5a66f29307f288f38e418a0bf0ed0bd28b47f0993131339d84de07550022b
+    container_name: filebrowser
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    memswap_limit: 512m
+    logging: *logging
+    restart: unless-stopped
+    # Starts as you, so what it writes in your folder is yours.
+    user: ${PUID}:${PGID}
+    environment:
+      FILEBROWSER_CONFIG: /config.yaml
+      # The admin user's password, set again at every start: change it in .env, not in the app.
+      FILEBROWSER_ADMIN_PASSWORD: ${FILES_ADMIN_PASSWORD:-}
+      # The address a share link starts with (config.yaml reads it).
+      FILES_URL: https://files.${TS_TAILNET}
+      TZ: ${TZ}
+    volumes:
+      - ../../config/files/config.yaml:/config.yaml:ro
+      # Users, shares and settings (database.sqlite).
+      - ${APPDATA_DIR}/filebrowser/data:/home/filebrowser/data
+      # Thumbnails and the search index, made again when missing; kept out of the backups.
+      - ${APPDATA_DIR}/filebrowser/cache:/home/filebrowser/cache
+      - type: bind
+        source: ${DOCUMENTS_DIR}
+        target: /srv
+        bind:
+          create_host_path: false
+    networks: [proxy]
+    labels:
+      tsdproxy.enable: "true"
+      tsdproxy.name: files
+      tsdproxy.port.1: 443/https:8080/http
+    # The image's own check asks port 80.
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "--max-time", "5", "http://localhost:8080/health"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s

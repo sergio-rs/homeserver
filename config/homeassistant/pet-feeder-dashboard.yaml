@@ -1,0 +1,48 @@
+# An example dashboard for a pet feeder: the feeder now, what it gave per day, and when it had a
+# problem. The entities are the ones scripts/feeder-watch.py reads (docs/examples.md, "Pet feeder
+# alerts"): put your feeder's names in place of these four, and delete a row you have no entity for.
+#
+# To use it: Settings → Dashboards → Add dashboard → New dashboard from scratch; open it, then
+# ⋮ → Edit → ⋮ → Raw configuration editor, and paste this file.
+title: Pet feeder
+views:
+  - title: Feeder
+    icon: mdi:paw
+    cards:
+      - type: entities
+        title: Now
+        entities:
+          - entity: sensor.feeder_dispensed_today
+            name: Given today
+          - entity: binary_sensor.feeder_food_low
+            name: Food low
+          - entity: sensor.feeder_error
+            name: Problem
+          - entity: sensor.feeder_desiccant_days
+            name: Desiccant, days left
+      # One bar per day. A sensor that counts up through the day and starts again at midnight (state
+      # class "total increasing") has its day in "change"; for a plain measurement use "max".
+      - type: statistics-graph
+        title: Given per day
+        chart_type: bar
+        period: day
+        days_to_show: 14
+        stat_types:
+          - change
+        entities:
+          - entity: sensor.feeder_dispensed_today
+            name: Given
+      - type: history-graph
+        title: Today, meal by meal
+        hours_to_show: 24
+        entities:
+          - entity: sensor.feeder_dispensed_today
+            name: Given today
+      - type: history-graph
+        title: Problems, last 3 days
+        hours_to_show: 72
+        entities:
+          - entity: binary_sensor.feeder_food_low
+            name: Food low
+          - entity: sensor.feeder_error
+            name: Problem

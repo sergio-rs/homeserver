@@ -1,0 +1,54 @@
+# Radicale (your calendars and contacts), https://calendar.<tailnet>, tailnet only.
+# A CalDAV and CardDAV server: the phone's and the computer's own calendar and contacts apps keep
+# their data here instead of at Google or Apple. docs/runbook.md, "Calendar and contacts".
+
+# Cap container logs (Docker's json-file default grows without limit).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+services:
+  radicale:
+    profiles: [calendar]
+    image: ghcr.io/kozea/radicale:3.9.4@sha256:4a257f79ff001850d3b1e94943fc303ef22f24807e2f583289c803ca24c29cff
+    container_name: radicale
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    memswap_limit: 256m
+    logging: *logging
+    restart: unless-stopped
+    # Starts as you, so the calendars on disk are yours.
+    user: ${PUID}:${PGID}
+    command:
+      - --hosts=0.0.0.0:5232
+      - --auth-type=htpasswd
+      - --auth-htpasswd-filename=/users
+      # The file below is written from .env at every start, where the password already is as it is.
+      - --auth-htpasswd-encryption=plain
+      - --storage-filesystem-folder=/var/lib/radicale/collections
+    configs:
+      - source: radicale-users
+        target: /users
+    environment:
+      TZ: ${TZ}
+    volumes:
+      # Every calendar and address book, one file per event or contact.
+      - ${APPDATA_DIR}/radicale/data:/var/lib/radicale
+    networks: [proxy]
+    labels:
+      tsdproxy.enable: "true"
+      tsdproxy.name: calendar
+      tsdproxy.port.1: 443/https:5232/http
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "--max-time", "5", "http://localhost:5232/.web/"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+# The one account, from .env: change the name or the password there, then ./homeserver up.
+configs:
+  radicale-users:
+    content: "${CALENDAR_USER:-me}:${CALENDAR_PASSWORD:-}"

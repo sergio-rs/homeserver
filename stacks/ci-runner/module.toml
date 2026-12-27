@@ -1,0 +1,51 @@
+title = "CI runner"
+icon = "👷"
+group = "Looking after the server"
+tagline = "Your private repo's GitHub Actions jobs, on this server"
+summary = "Runs the GitHub Actions jobs of one private repository here, one at a time, instead of on GitHub's paid minutes. Its workflows choose it with runs-on: homeserver."
+opt_in = true
+env = ["CI_RUNNER_REPO", "CI_RUNNER_TOKEN", "CI_RUNNER_CPUS"]
+
+[extras]
+second-repo = { icon = "🧱", title = "Second runner", tagline = "For another private repository, so its jobs don't wait", summary = "A second, smaller runner (4 GB) for another private repository, so its jobs don't wait behind the first one's. Set CI_RUNNER_2_REPO and CI_RUNNER_2_CPUS." }
+
+[[ask]]
+label = "The repository the runner works for"
+help = "The runner takes the jobs of one repository of yours on GitHub, written owner/name. Never a public one: a stranger's pull request could run code on your server."
+later = "Leave this empty: ./homeserver up waits for it, or starts the rest with --force."
+example = "you/your-app"
+key = "CI_RUNNER_REPO"
+pattern = "^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$"
+
+[[ask]]
+label = "A GitHub token that can add the runner"
+help = "The runner adds itself to that repository with this token: a fine-grained one, for that repository only."
+link = "https://github.com/settings/personal-access-tokens/new"
+steps = ["Repository access: 'Only select repositories', and pick that repository", "Permissions: 'Administration', set to 'Read and write'", "Select 'Generate token' and copy it"]
+later = "Leave this empty: ./homeserver up waits for it, or starts the rest with --force."
+example = "github_pat_..."
+key = "CI_RUNNER_TOKEN"
+secret = true
+
+[[ask]]
+label = "The processor threads the runner may use"
+help = "A range of thread numbers, so a job can't slow your apps down. Leave the first ones to the apps: on 12 threads, 6-11."
+steps = ["nproc in another terminal says how many threads this machine has"]
+later = "Leave this empty: ./homeserver up waits for it, or starts the rest with --force."
+example = "6-11"
+key = "CI_RUNNER_CPUS"
+pattern = "^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$"
+
+
+# What ./homeserver panel shows for this module (docs/cli.md, "The status board").
+[[parts]]
+id = "ci"
+group = "System"
+name = "CI"
+containers = ["ci-runner", "second-repo/ci-runner-2"]
+needs = ["github"]
+
+[[providers]]
+id = "github"
+name = "GitHub"
+check = "https://api.github.com/"

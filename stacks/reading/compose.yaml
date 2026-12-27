@@ -1,0 +1,174 @@
+# Books & manga: Kavita (the library, read on e-readers with KOReader), Shelfmark (ask for a book)
+# and Suwayomi (follow and download manga). docs/runbook.md, "Books & manga".
+#
+# Kavita uses private Tailscale HTTPS for phones and keeps http://KAVITA_LAN_IP:5000 for e-readers
+# at home. It mounts the media drive's library read-only. Shelfmark writes only to BOOKS_DIR
+# and Suwayomi only to MANGA_DOWNLOADS_DIR.
+# Both download to the disk the whole server runs from: nothing downloads by itself unless
+# MANGA_AUTO_DOWNLOAD is true (make manga-init), and ./homeserver doctor warns below 50 GB free there.
+
+# Cap container logs (Docker's json-file default grows without limit).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+x-folder: &folder
+  type: bind
+  bind:
+    # Fail instead of creating empty folders if the disk with the library isn't mounted.
+    create_host_path: false
+
+services:
+  kavita:
+    profiles: [reading]
+    image: lscr.io/linuxserver/kavita:v0.9.2-ls137@sha256:c2850420c2a3ae627ba50f69cc44ba83838bce687f65c882497aba54f460bbc6
+    container_name: kavita
+    security_opt: [no-new-privileges:true]
+    mem_limit: 2g  # worst seen: 1125 MB
+    memswap_limit: 2g
+    logging: *logging
+    restart: unless-stopped
+    environment:
+      PUID: ${PUID}
+      PGID: ${PGID}
+      TZ: ${TZ}
+    volumes:
+      - ${APPDATA_DIR}/kavita:/config
+      - <<: *folder
+        source: ${MEDIA_DRIVE:-/srv/media}/library
+        target: /library
+        read_only: true
+    ports:
+      # The home network's address only, never 0.0.0.0. Without KAVITA_LAN_IP, this machine only.
+      - ${KAVITA_LAN_IP:-127.0.0.1}:5000:5000
+    # Uptime Kuma, Homepage and kavita-tailscale reach it by name. No tsdproxy label: see kavita-tailscale.
+    networks: [proxy]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:5000/api/health"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+
+  # Kavita's tailnet address, https://kavita.<tailnet>, for phones. A Tailscale node of its own with
+  # Serve, not a tsdproxy label: OPDS and KOReader carry the Auth Key in the URL, and TSDProxy logs the
+  # full URL of a request Kavita doesn't answer. Serve logs neither path nor query
+  # (scripts/tailscale-keylog/run.sh proves it for this image). It joins with TSDProxy's key and reaches
+  # Kavita by name, so adding or removing it leaves Kavita running.
+  kavita-tailscale:
+    profiles: [reading]
+    image: tailscale/tailscale:v1.106.6@sha256:b6f00ab1c0a8423591e587847c58ac21f64c043fc644a161a7f85791dbd94f45
+    container_name: kavita-tailscale
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    memswap_limit: 256m
+    logging: *logging
+    restart: unless-stopped
+    environment:
+      TS_HOSTNAME: kavita
+      TS_AUTHKEY: file:/run/secrets/ts_authkey
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_SERVE_CONFIG: /config/serve.json
+      TS_ENABLE_HEALTH_CHECK: "true"
+      TS_LOCAL_ADDR_PORT: 127.0.0.1:9002
+    volumes:
+      - ../../config/kavita-tailscale:/config:ro
+      - ${APPDATA_DIR}/kavita-tailscale:/var/lib/tailscale
+      - ${APPDATA_DIR}/tsdproxy/authkey:/run/secrets/ts_authkey:ro
+    networks: [proxy]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9002/healthz"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+  shelfmark:
+    profiles: [reading]
+    image: ghcr.io/calibrain/shelfmark:v1.9.1@sha256:6dfa08d02fa72876f3420d39ab482dbe9613a09998d00048dd9ae26b5a297267
+    container_name: shelfmark
+    security_opt: [no-new-privileges:true]
+    # 110 MB idle (on a PC), plus a headless Chrome per Cloudflare page. 1 GB ran out on the server
+    # with two searches at once (OOMKilled, "Pure CDP browser startup failed").
+    mem_limit: 2g
+    memswap_limit: 2g
+    logging: *logging
+    restart: unless-stopped
+    environment:
+      PUID: ${PUID}
+      PGID: ${PGID}
+      TZ: ${TZ}
+      # Find the book in Open Library's catalogue. Where its copy comes from is yours to choose, in
+      # Shelfmark's settings: this server ships no download source.
+      SEARCH_MODE: universal
+      METADATA_PROVIDER: openlibrary
+      OPENLIBRARY_ENABLED: "true"
+      DIRECT_DOWNLOAD_ENABLED: "false"
+      # Searches in your language (MEDIA_LANGUAGE); each user can change it in Shelfmark.
+      BOOK_LANGUAGE: ${MEDIA_LANGUAGE:-en}
+      # What Kavita and KOReader both read.
+      SUPPORTED_FORMATS: epub,pdf
+      INGEST_DIR: /books
+      # Author/Title/Title.epub, a folder per book.
+      FILE_ORGANIZATION: organize
+      TEMPLATE_ORGANIZE: "{Author}/{Title}/{Title}"
+      # After each download: the synopsis and genres the file lacks, from Open Library.
+      CUSTOM_SCRIPT: /scripts/book-metadata.py
+      CUSTOM_SCRIPT_JSON_PAYLOAD: "true"
+      # Tailnet only, like the *arr apps: the tailnet is the login.
+      AUTH_METHOD: none
+    volumes:
+      - ${APPDATA_DIR}/shelfmark:/config
+      - ../../scripts/book-metadata.py:/scripts/book-metadata.py:ro
+      - <<: *folder
+        source: ${BOOKS_DIR}
+        target: /books
+    networks: [proxy]
+    labels:
+      tsdproxy.enable: "true"
+      tsdproxy.name: books
+      tsdproxy.port.1: 443/https:8084/http
+
+  suwayomi:
+    profiles: [manga]
+    image: ghcr.io/suwayomi/suwayomi-server:v2.4.2539@sha256:cdd2876a0c04ec42f9edccc7d6532109cbae4189c08d6de2b7bbc2ce55981e0d
+    container_name: suwayomi
+    security_opt: [no-new-privileges:true]
+    # 520 MB idle with nothing followed yet (on a PC). Java sizes its heap from this limit.
+    mem_limit: 1536m
+    memswap_limit: 1536m
+    logging: *logging
+    restart: unless-stopped
+    user: ${PUID}:${PGID}
+    environment:
+      TZ: ${TZ}
+      DOWNLOAD_AS_CBZ: "true"
+      # The embedded browser some extensions use; FlareSolverr (Requests' flaresolverr extra) gets past
+      # Cloudflare instead, while it is on.
+      KCEF_ENABLED: "false"
+      FLARESOLVERR_ENABLED: "true"
+      FLARESOLVERR_URL: http://flaresolverr:8191
+      # Tailnet only, like the *arr apps.
+      AUTH_MODE: none
+    volumes:
+      - ${APPDATA_DIR}/suwayomi:/home/suwayomi/.local/share/Tachidesk
+      # Its downloads (mangas/<source>/<series>/<chapter>.cbz), on the media disk rather than in appdata.
+      - <<: *folder
+        source: ${MANGA_DOWNLOADS_DIR:-/srv/media/library/manga-downloads}
+        target: /home/suwayomi/.local/share/Tachidesk/downloads
+    networks: [proxy]
+    labels:
+      tsdproxy.enable: "true"
+      tsdproxy.name: manga
+      tsdproxy.port.1: 443/https:4567/http
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:4567/"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+
+networks:
+  proxy:
+    external: true

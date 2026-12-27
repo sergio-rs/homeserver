@@ -1,0 +1,39 @@
+# Root compose file. Each stack lives in stacks/<name>/compose.yaml and is pulled in here, in the order
+# ./homeserver lists the modules.
+# Host-specific values come from .env (copy .env.example).
+# An update replaces this file and stacks/: an app of your own goes in local/stacks/<name> (./homeserver new <name>),
+# a change to a shipped service in compose.override.yaml.
+#
+# Every service has a memory limit (mem_limit, and memswap_limit the same so it can't spill into
+# swap), set well above the worst Beszel has seen for it: a fence for a runaway, not a squeeze. One
+# that goes over is stopped by Docker and restarted alone, instead of pushing the whole server into
+# swap. If a limit bites in normal use, raise it.
+#
+# The apps talk to each other on the network "proxy", so any of them can open another's page there.
+# Backups, passwords, money, photos and documents stay out of it: each has a network named after its
+# module, which only Uptime Kuma joins too (tests/test_separate_networks.py holds the list). TSDProxy
+# is on the host's network and reaches every container by its address, so an app needs no "proxy"
+# to have a page on the tailnet.
+name: homeserver
+
+include:
+  - stacks/core/compose.yaml
+  - stacks/media/compose.yaml
+  - stacks/automation/compose.yaml
+  - stacks/music/compose.yaml
+  - stacks/music-requests/compose.yaml
+  - stacks/reading/compose.yaml
+  - stacks/vault/compose.yaml
+  - stacks/photos/compose.yaml
+  - stacks/finance/compose.yaml
+  - stacks/tasks/compose.yaml
+  - stacks/documents/compose.yaml
+  - stacks/calendar/compose.yaml
+  - stacks/home/compose.yaml
+  - stacks/sync/compose.yaml
+  - stacks/agents/compose.yaml
+  - stacks/files/compose.yaml
+  - stacks/dns/compose.yaml
+  - stacks/ops/compose.yaml
+  - stacks/backups/compose.yaml
+  - stacks/ci-runner/compose.yaml

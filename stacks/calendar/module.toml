@@ -1,0 +1,26 @@
+title = "Calendar and contacts"
+icon = "📅"
+group = "Your own things"
+tagline = "Your calendars and contacts, on your own server"
+summary = "The calendar and contacts apps you already use keep their data here instead of at Google or Apple, in step on every device. Uses Radicale."
+recommends = ["backups"]
+dirs = ["${APPDATA_DIR}/radicale/data"]
+private_dirs = ["${APPDATA_DIR}/radicale"]
+urls = ["https://calendar.${TS_TAILNET}"]
+signin = "The user is CALENDAR_USER in .env (me unless you changed it) and init made its password: ./homeserver env get CALENDAR_PASSWORD prints it."
+
+[generate]
+CALENDAR_PASSWORD = "hex:12"
+
+[[phone]]
+name = "DAVx⁵"
+package = "at.bitfire.davdroid"
+then = "add an account with 'Login with URL and user name': https://calendar.${TS_TAILNET}, your user and its password. Your calendars and contacts then show in the phone's own apps."
+
+# What ./homeserver panel shows for this module (docs/cli.md, "The status board").
+[[parts]]
+id = "calendar"
+group = "Tasks"
+name = "Calendar"
+containers = ["radicale"]
+needs = ["network"]

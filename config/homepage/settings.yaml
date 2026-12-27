@@ -1,0 +1,34 @@
+# https://gethomepage.dev/configs/settings/
+# Mounted into the homepage container: a change merged to main restarts it by itself (scripts/deploy.py).
+title: Homeserver
+theme: dark
+color: neutral
+language: en-GB  # the day before the month, and a 24-hour clock
+headerStyle: clean
+hideVersion: true
+# Every group of services.yaml and bookmarks.yaml, in the order of the page: one left out would go below all these.
+layout:
+  Coming up:
+    style: row
+    columns: 2
+  Media:
+    style: row
+    columns: 4
+  Reading:
+    style: row
+    columns: 3
+  Home:
+    style: row
+    columns: 4
+  Automation:
+    style: row
+    columns: 3
+    initiallyCollapsed: true
+  System:
+    style: row
+    columns: 4
+    initiallyCollapsed: true
+  Admin:
+    style: row
+    columns: 3
+    initiallyCollapsed: true

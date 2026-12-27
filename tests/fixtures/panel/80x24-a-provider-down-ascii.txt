@@ -1,0 +1,24 @@
++- ! homeserver -- v2026.11.5 ----------------- 10 of 23 need a look -- 23:00 -+
+| CPU    ####...............  19%  58 C   Disk        ##################.  92% |
+| Memory ##########.........  50%         Backup disk ##########.........  51% |
++---------------------------------------------- last backup 2 h ago -- up 4 d -+
+  v Media             2/9   + Photos            1/1   v System            6/8
+    v Player  > Cloudflare    + Gallery                 + Private network
+    v Requests              + Passwords         2/2     + Home page
+    v Series  > Cloudflare    + Vault                   v Tunnel  > Cloudflare
+    v Films  > Cloudflare     + Daily copy              v Recovery
+    + Search                + Tasks             1/1     + File sync
+    v Downloads               + Lists                   - Files  off
+    v Cloud library           - Documents  off          - Ad blocking  off
+    v Subtitles               - Calendar  off           + Alerts
+    + Music                 + Money             1/1     + Monitoring
+    - Music requests  off     + Finances                + Backups
+    - Books & manga  off    + Home              1/1     - CI  off
+                              + Home automation
+-- Depends on ------------------------------------------------------------------
+  x Cloudflare is down  > holds back Player, Requests, Series, Films, Downl...
+  18 apps > Private network > Tailscale
+  v Requests > v Player > v Cloud library > v Downloads > TorBox
+  v Downloads > v Tunnel > x Cloudflare
+  Finances > Enable Banking
+  v Requests | v Subtitles | v Recovery > v Series | v Films

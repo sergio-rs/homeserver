@@ -1,0 +1,36 @@
+title = "Documents"
+icon = "📄"
+group = "Your own things"
+tagline = "Your papers, found by typing a word"
+summary = "Invoices, contracts, payslips and letters in one place: drop in a PDF or a photo of a page and find it later by any word in it. Uses Paperless-ngx."
+recommends = ["backups"]
+dirs = ["${APPDATA_DIR}/paperless/data", "${APPDATA_DIR}/paperless/media", "${APPDATA_DIR}/paperless/consume", "${APPDATA_DIR}/paperless/export"]
+private_dirs = ["${APPDATA_DIR}/paperless"]
+urls = ["https://documents.${TS_TAILNET}"]
+signin = "The user is admin and init made its password: ./homeserver env get PAPERLESS_ADMIN_PASSWORD prints it."
+
+[generate]
+PAPERLESS_SECRET_KEY = "hex:32"
+PAPERLESS_ADMIN_PASSWORD = "hex:12"
+
+# The five languages the app carries, by the codes it reads them with.
+[[ask]]
+key = "DOCUMENTS_LANGUAGE"
+label = "The language of your papers"
+help = "The text of a scan or a photo is read in it. Until you choose, it's English."
+optional = true
+options = [
+    { value = "eng", name = "English" },
+    { value = "spa", name = "Español" },
+    { value = "fra", name = "Français" },
+    { value = "deu", name = "Deutsch" },
+    { value = "ita", name = "Italiano" },
+]
+
+# What ./homeserver panel shows for this module (docs/cli.md, "The status board").
+[[parts]]
+id = "documents"
+group = "Tasks"
+name = "Documents"
+containers = ["paperless", "paperless-redis"]
+needs = ["network"]

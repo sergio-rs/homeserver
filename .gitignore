@@ -1,0 +1,25 @@
+# host-specific config & secrets
+.env
+*.env.local
+# what a crash in the middle of writing .env leaves (cli/files.py)
+..env.*.tmp
+# your own additions to the modules
+compose.override.yaml
+
+# never commit runtime data
+data/
+appdata/
+*.sqlite
+*.db
+
+# python
+__pycache__/
+*.pyc
+
+# dev server started by scripts/dev-server.sh
+.dev-server.pid
+
+# verification runs (.claude/skills/verify-homeserver)
+.verify/
+# your own modules and scripts (docs/cli.md, "Your own modules")
+local/

@@ -1,0 +1,141 @@
+# An example package for a robot vacuum: a weekly plan where each day is Off, Vacuum or Vacuum and mop,
+# a "Clean at" time, the battery with a charging icon, and the next planned clean in words
+# (docs/examples.md, "A robot vacuum's weekly plan"). robot-vacuum-dashboard.yaml shows it.
+#
+# On a planned day it cleans the whole home once: as soon as nobody is home (zone.home counts the people
+# there) between 09:00 and 21:00, or else at "Clean at" even with someone home. Coming home mid-clean
+# lets it finish. A room cleaned by hand earlier in the day doesn't cancel the plan's run.
+#
+# To use it: copy this file to local/homeassistant/robot-vacuum/ and put your robot's entities in place of
+# these four (Settings → Devices & services → your robot):
+#   vacuum.robot_vacuum                    the robot
+#   sensor.robot_vacuum_battery            its battery, in %
+#   binary_sensor.robot_vacuum_charging    on while it charges; without one, delete the "power" lines
+#   select.robot_vacuum_cleaning_mode      vacuum or vacuum and mop; a robot without such a select only
+#                                          vacuums: delete the select step and the "Vacuum and mop" option
+# and the two option names in that step (Roborock's are vacuum and vac_and_mop: look at the select's
+# options in Developer tools → States). The plan starts with every day Off, so nothing cleans until you
+# pick days. Home Assistant keeps the plan and the time across restarts.
+input_select:
+  vacuum_plan_monday: &day
+    name: Monday
+    icon: mdi:calendar-blank
+    options: ["Off", "Vacuum", "Vacuum and mop"]
+  vacuum_plan_tuesday:
+    <<: *day
+    name: Tuesday
+  vacuum_plan_wednesday:
+    <<: *day
+    name: Wednesday
+  vacuum_plan_thursday:
+    <<: *day
+    name: Thursday
+  vacuum_plan_friday:
+    <<: *day
+    name: Friday
+  vacuum_plan_saturday:
+    <<: *day
+    name: Saturday
+  vacuum_plan_sunday:
+    <<: *day
+    name: Sunday
+
+input_datetime:
+  vacuum_clean_at:
+    name: Clean at
+    icon: mdi:clock-outline
+    has_date: false
+    has_time: true
+
+template:
+  - sensor:
+      # The battery with the plug in its icon while it charges, and "Charging" or "On battery" beside it.
+      - name: Robot battery
+        unique_id: robot_battery
+        device_class: battery
+        unit_of_measurement: "%"
+        state_class: measurement
+        state: "{{ states('sensor.robot_vacuum_battery') | int(0) }}"
+        availability: "{{ has_value('sensor.robot_vacuum_battery') }}"
+        icon: >-
+          {% set level = (states('sensor.robot_vacuum_battery') | int(0) / 10) | round(0, 'floor') | int * 10 %}
+          {% if is_state('binary_sensor.robot_vacuum_charging', 'on') %}
+            {{ 'mdi:battery-charging-100' if level >= 100 else 'mdi:battery-charging-outline' if level < 10 else 'mdi:battery-charging-' ~ level }}
+          {% else %}
+            {{ 'mdi:battery' if level >= 100 else 'mdi:battery-outline' if level < 10 else 'mdi:battery-' ~ level }}
+          {% endif %}
+        attributes:
+          power: "{{ 'Charging' if is_state('binary_sensor.robot_vacuum_charging', 'on') else 'On battery' }}"
+      # The next planned clean, for the panel: "Tomorrow at 14:30 · vacuum and mop".
+      - name: Robot next clean
+        unique_id: robot_next_clean
+        icon: mdi:calendar-clock
+        state: >-
+          {% set days = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'] %}
+          {% set at = states('input_datetime.vacuum_clean_at')[:5] %}
+          {% set ran = state_attr('automation.robot_vacuum_weekly_plan', 'last_triggered') %}
+          {% set done = ran is not none and as_local(ran).date() == now().date() %}
+          {% set ns = namespace(text='Nothing planned') %}
+          {% for i in range(8) %}
+            {% set day = now() + timedelta(days=i) %}
+            {% set plan = states('input_select.vacuum_plan_' ~ days[day.weekday()]) %}
+            {% if ns.text == 'Nothing planned' and plan in ['Vacuum', 'Vacuum and mop']
+                  and not (i == 0 and (done or now().strftime('%H:%M') >= at)) %}
+              {% set when = 'Today' if i == 0 else 'Tomorrow' if i == 1 else day.strftime('%A') %}
+              {% set ns.text = when ~ ' at ' ~ at ~ ' · ' ~ plan | lower %}
+            {% endif %}
+          {% endfor %}
+          {{ ns.text }}
+
+automation:
+  - id: robot_vacuum_weekly_plan
+    alias: Robot vacuum weekly plan
+    description: >-
+      On the days the plan doesn't have Off: as soon as nobody is home between 09:00 and 21:00, else at
+      "Clean at". Sets that day's mode (vacuum, or vacuum and mop) first.
+    mode: single
+    variables:
+      plan: >-
+        {% set days = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'] %}
+        {{ states('input_select.vacuum_plan_' ~ days[now().weekday()]) }}
+    triggers:
+      - trigger: numeric_state
+        entity_id: zone.home
+        below: 1
+      - trigger: time
+        at: "09:00:00"
+      - trigger: time
+        at: input_datetime.vacuum_clean_at
+        id: planned
+    conditions:
+      - condition: template
+        value_template: "{{ plan in ['Vacuum', 'Vacuum and mop'] }}"
+      - condition: or
+        conditions:
+          - condition: trigger
+            id: planned
+          - condition: and
+            conditions:
+              - condition: numeric_state
+                entity_id: zone.home
+                below: 1
+              - condition: time
+                after: "09:00:00"
+                before: "21:00:00"
+      - condition: state
+        entity_id: vacuum.robot_vacuum
+        state: docked
+      # Once a day: not when this plan already ran today.
+      - condition: template
+        value_template: >-
+          {% set ran = this.attributes.last_triggered %}
+          {{ ran is none or as_local(ran).date() < now().date() }}
+    actions:
+      - action: select.select_option
+        target:
+          entity_id: select.robot_vacuum_cleaning_mode
+        data:
+          option: "{{ 'vac_and_mop' if plan == 'Vacuum and mop' else 'vacuum' }}"
+      - action: vacuum.start
+        target:
+          entity_id: vacuum.robot_vacuum

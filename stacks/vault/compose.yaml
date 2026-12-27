@@ -1,0 +1,127 @@
+# Vaultwarden (Bitwarden-compatible password manager), https://vault.<tailnet>, tailnet only: the
+# official Bitwarden apps point at that address. docs/runbook.md, "Passwords".
+
+# Cap container logs (Docker's json-file default grows without limit).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+x-vaultwarden: &vaultwarden
+  image: vaultwarden/server:1.38.0@sha256:56a42f2a8c00a9cdc4ba9e4bcbbe752799d2fa602544b380aa487ca1013ff950
+  logging: *logging
+  restart: unless-stopped
+  user: ${PUID}:${PGID}
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: [/tmp]
+
+services:
+  vaultwarden:
+    profiles: [vault]
+    <<: *vaultwarden
+    container_name: vaultwarden
+    mem_limit: 256m
+    memswap_limit: 256m
+    environment:
+      TZ: ${TZ}
+      DOMAIN: https://vault.${TS_TAILNET}
+      # Not root, so not port 80.
+      ROCKET_PORT: "8080"
+      # New files (the database, attachments, keys) readable by their owner only.
+      UMASK: "077"
+      # One account. Sign-up is opened in .env only while it's created (runbook); nobody is invited.
+      SIGNUPS_ALLOWED: ${VAULTWARDEN_SIGNUPS_ALLOWED:-false}
+      INVITATIONS_ALLOWED: "false"
+      ORG_CREATION_USERS: ${VAULTWARDEN_ORG_CREATION_USERS:-none}
+      EMERGENCY_ACCESS_ALLOWED: "false"
+      PASSWORD_HINTS_ALLOWED: "false"
+      SHOW_PASSWORD_HINT: "false"
+      # Empty: no admin page at all (its log warns about the empty value at each start; that's
+      # expected). An Argon2id hash (`/vaultwarden hash`) in .env, in single quotes, turns it on.
+      ADMIN_TOKEN: ${VAULTWARDEN_ADMIN_TOKEN:-}
+      # Vaultwarden's defaults, written down: 10 login tries, then one a minute; 3 admin tries,
+      # then one every 5 minutes.
+      LOGIN_RATELIMIT_SECONDS: "60"
+      LOGIN_RATELIMIT_MAX_BURST: "10"
+      ADMIN_RATELIMIT_SECONDS: "300"
+      ADMIN_RATELIMIT_MAX_BURST: "3"
+      # Google sign-in (OpenID Connect), on once VAULTWARDEN_SSO_CLIENT_ID/SECRET are in .env. It
+      # replaces the login, not the master password: that still unlocks the vault. SSO_ONLY: no
+      # email+password logins at all. Google is asked only at login; Vaultwarden's own sessions do
+      # the rest, so Google's refresh-token rules don't log the apps out.
+      SSO_ENABLED: ${VAULTWARDEN_SSO_ENABLED:-false}
+      SSO_ONLY: ${VAULTWARDEN_SSO_ONLY:-false}
+      SSO_AUTHORITY: https://accounts.google.com
+      SSO_CLIENT_ID: ${VAULTWARDEN_SSO_CLIENT_ID:-}
+      SSO_CLIENT_SECRET: ${VAULTWARDEN_SSO_CLIENT_SECRET:-}
+      SSO_AUTH_ONLY_NOT_SESSION: "true"
+      # A first Google sign-in makes an account only while this is true in .env (like sign-up).
+      SSO_SIGNUPS_ALLOWED: ${VAULTWARDEN_SSO_SIGNUPS_ALLOWED:-false}
+      # Live sync to the phone apps, through Bitwarden's push relay, on once the installation id and
+      # key from https://bitwarden.com/host are in .env. The relay learns that something changed,
+      # never what: the apps then fetch it from here. An id made for bitwarden.eu needs the two EU
+      # addresses in .env too.
+      PUSH_ENABLED: ${VAULTWARDEN_PUSH_ENABLED:-false}
+      PUSH_INSTALLATION_ID: ${VAULTWARDEN_PUSH_INSTALLATION_ID:-}
+      PUSH_INSTALLATION_KEY: ${VAULTWARDEN_PUSH_INSTALLATION_KEY:-}
+      PUSH_RELAY_URI: ${VAULTWARDEN_PUSH_RELAY_URI:-https://push.bitwarden.com}
+      PUSH_IDENTITY_URI: ${VAULTWARDEN_PUSH_IDENTITY_URI:-https://identity.bitwarden.com}
+      # Failed logins are logged with the device's tailnet address, which TSDProxy passes on.
+      IP_HEADER: X-Forwarded-For
+      LOG_LEVEL: info
+      EXTENDED_LOGGING: "true"
+    volumes:
+      - ${APPDATA_DIR}/vaultwarden/data:/data
+    networks: [vault]
+    labels:
+      tsdproxy.enable: "true"
+      tsdproxy.name: vault
+      tsdproxy.port.1: 443/https:8080/http
+    healthcheck:
+      # Every 5 seconds, so the copy below (which waits for this) starts seconds after the vault does
+      # and `up` returns. Unhealthy after three minutes without an answer, as with the slower check.
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/alive"]
+      interval: 5s
+      timeout: 10s
+      retries: 36
+
+  # A consistent copy of the database (`vaultwarden backup`, SQLite's VACUUM INTO) every 6 hours,
+  # kept 14 days, plus the signing key and config, into APPDATA_DIR/vaultwarden/backups. Backrest
+  # takes those (the live database is left out of it), and the PC pulls them off the server.
+  vaultwarden-backup:
+    profiles: [vault]
+    <<: *vaultwarden
+    container_name: vaultwarden-backup
+    mem_limit: 128m
+    memswap_limit: 128m
+    entrypoint: ["/backup.sh"]
+    environment:
+      TZ: ${TZ}
+      NTFY_TOPIC: ${NTFY_TOPIC:-homeserver}
+    volumes:
+      # Writable: VACUUM INTO writes its copy next to the database before it's moved.
+      - ${APPDATA_DIR}/vaultwarden/data:/data
+      - ${APPDATA_DIR}/vaultwarden/backups:/backups
+      - ../../scripts/vaultwarden-backup.sh:/backup.sh:ro
+    depends_on:
+      vaultwarden:
+        condition: service_healthy
+    # For ntfy. It listens on no port, and takes the vault's data from its folder, not from Vaultwarden.
+    networks: [proxy]
+    healthcheck:
+      # Healthy while the newest copy is under 7 hours old. The first copy is made at the start: a
+      # slow disk has the start period for it, and the check says healthy as soon as it's there.
+      test: ["CMD-SHELL", "find /backups -name 'db_*.sqlite3' -mmin -420 | grep -q ."]
+      interval: 10s
+      timeout: 10s
+      start_period: 10m
+      retries: 1
+
+networks:
+  proxy:
+    external: true
+  # Vaultwarden and the uptime checks alone (compose.yaml).
+  vault:

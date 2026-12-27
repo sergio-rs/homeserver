@@ -1,0 +1,45 @@
+# AdGuard Home (ads and trackers blocked for every device at home), https://dns.<tailnet> for its
+# page. It answers the home's DNS questions and refuses the names on its block lists.
+# While it is down, a device that asks only it can't open anything: docs/runbook.md, "Ad blocking".
+
+# Cap container logs (Docker's json-file default grows without limit).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+services:
+  adguardhome:
+    profiles: [dns]
+    image: adguard/adguardhome:v1.0.3@sha256:3b4649c9b1488ba0f4aca57c9a054bf70af1d712d34accd061c7d6fb7e450eb5
+    container_name: adguardhome
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    memswap_limit: 512m
+    logging: *logging
+    restart: unless-stopped
+    # As root, the image's own user: its first start refuses any other ("you must run it as
+    # administrator").
+    volumes:
+      # AdGuardHome.yaml: the login, the block lists and every setting.
+      - ${APPDATA_DIR}/adguardhome/conf:/opt/adguardhome/conf
+      # The query log, the statistics and the downloaded lists.
+      - ${APPDATA_DIR}/adguardhome/work:/opt/adguardhome/work
+    ports:
+      # DNS, on the home network's address only, never 0.0.0.0. Without DNS_LAN_IP, this machine
+      # only (127.0.0.1 is free: systemd-resolved listens on 127.0.0.53).
+      - ${DNS_LAN_IP:-127.0.0.1}:53:53/tcp
+      - ${DNS_LAN_IP:-127.0.0.1}:53:53/udp
+    networks: [proxy]
+    labels:
+      tsdproxy.enable: "true"
+      tsdproxy.name: dns
+      # The page stays on 3000, the port of its first-run page too (make dns-init keeps it there).
+      tsdproxy.port.1: 443/https:3000/http
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "-T", "5", "http://127.0.0.1:3000/login.html"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s

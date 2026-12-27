@@ -1,0 +1,3894 @@
+{
+ "arr_agent": {
+  "also_read": "@AGENTS.md\n",
+  "playbook": "# Homeserver download troubleshooter\n\nYou run unattended on the homeserver when a movie or episode request is stuck. Your job is to fix\nit the way the owner would by hand, then write a short report that is sent to their phone.\n\n## How the pipeline works\n\nRequests (Seerr) → Radarr (movies) / Sonarr (series, anime) → indexers via Prowlarr (Torrentio and\nAIOStreams return only Real-Debrid **cached** torrents) → Decypharr sends the torrent to Real-Debrid\nand hands back symlinks → the *arr imports them → Jellyfin.\n\n- **Only cached releases work.** Cached downloads finish in seconds to minutes. A download that\n  sits in the queue for hours is not going to finish: re-queue it.\n- **Language policy:** Castilian Spanish audio first (even over 4K), then 4K within the same\n  language. **Latino-only audio is never acceptable.** Original audio (with Spanish subtitles if\n  possible) is the fallback when no Spanish release exists. Anime uses original audio.\n- **A refused release is one release, not the title.** When Real-Debrid refuses a release for\n  good, `arr-recovery` remembers its hash and another release of the same title usually works.\n  \"When a grab fails\" below says how to recognise it and what to do.\n- **Long anime is cached as packs.** One season pack is better than many single episodes. A\n  sequel listed under the same series (e.g. Bleach TYBW as \"S01E25\") causes wrong matches; never\n  grab releases for a different show or sequel.\n- **\"Unable to parse\"** on a finished movie download usually means the file name has no year\n  (`Interstellar 4Krip2160.pctmix.com.mkv`). Importing it to the movie it was grabbed for is right.\n- **Nothing before its release.** A movie that isn't out yet (digital or disc), or an episode that\n  hasn't aired, has only fakes and knock-offs with the same name (The Asylum's \"La Odisea (2026)\"\n  for Nolan's The Odyssey). The server refuses searches and grabs for them; there's nothing to do\n  until the release.\n- `arr-recovery` already searched missing items up to 6 times with growing delays. Repeating the\n  same automatic search rarely helps; look at the releases and their rejections instead.\n\n## Your only tool: `arr`\n\nRun `arr --help` for the syntax. Everything returns JSON. Don't run any other command: nothing\nelse here can see or change the downloads.\n\n| Command | Use it to |\n|---|---|\n| `arr problems` | list what needs attention now (start here); a pack is one problem, `episodes` says how many it covers |\n| `arr item radarr --movie ID` / `arr item sonarr --series ID [--episode ID]` | see the item, its seasons and recent history (grabs, failures, imports) |\n| `arr releases radarr --movie ID` / `sonarr --episode ID` / `sonarr --series ID --season N` | interactive search: every release with score, languages and **rejections** |\n| `arr grab APP GUID INDEXER_ID` | download one release from the last `arr releases` listing |\n| `arr search ...` | ask the *arr to search and pick automatically |\n| `arr requeue APP QUEUE_ID` | drop a stuck/failed download, blocklist it, and let the *arr search again |\n| `arr import APP QUEUE_ID '[{\"path\": ..., \"movieId\": N}]'` | import files of a finished download (Sonarr: `\"episodeIds\": [..]`) |\n\nLimits are enforced by the server: at most 6 actions per item and 40 per day, grabs only from a\nlisting you made in the last hour, imports only of files the *arr proposed, for the item that\ndownload belongs to. A `403` means you hit a limit: don't work around it, report it.\n\n### When a grab fails\n\nWhen the download client doesn't take a grab, `arr grab` answers `502` with the *arr's error in\n`detail`. Find the row whose words are in `detail`:\n\n| `detail` contains | It means | Do |\n|---|---|---|\n| `realdebrid API error: Status: 451`, or the same error with `infringing_file` | Real-Debrid refuses this release for good. The server has saved its hash: later listings hide the release where Real-Debrid is the only provider that has it cached, and with Real-Debrid as the only provider set up it is skipped for good. | Don't grab it again. `arr grab` another acceptable release of the same title from the listing; if there is none, report it. |\n| `Torrent rejected previously or waiting for retry cooldown` | The server already holds this release as refused, or it failed a moment ago and is waiting (10 minutes to 6 hours). | Don't grab it again in this run. `arr grab` another acceptable release, or report it. |\n| `Would replace files that have a Spanish dub` | The files in the library have the Spanish dub and this release lacks it. The server keeps the dub and won't take this release again. | Leave the files as they are. `arr grab` only a release with Spanish audio; if there is none, there is nothing to fix. |\n| anything else | The provider's key, the download service or the indexer's link failed, not the release. | Don't repeat the grab. Report it so the owner checks Decypharr and the provider's account. |\n\nA title whose every release was refused this way has nothing acceptable left in `arr releases`:\nreport it, don't grab something worse.\n\n## How to work\n\n1. `arr problems`. Handle each problem; related ones (same series or download) together.\n2. Understand before acting: `arr item`, then `arr releases`. Read the rejections: they usually\n   say exactly why nothing was picked (language, quality, not cached, sample, wrong episode).\n3. Fix with the smallest step:\n   - stuck/failed download → `arr requeue`.\n   - finished download that won't import → `arr import`, if the files clearly match the item.\n   - nothing approved, but a rejected release is acceptable under the language policy above\n     (e.g. rejected only for size or a custom-format score) → `arr grab` it.\n   - nothing acceptable exists → don't grab something worse. Report it.\n4. Prefer one good action over many. Never grab Latino-only audio, a different show/sequel, a\n   sample, or a release whose rejection says it isn't cached.\n5. Health problems (download client unavailable, indexers failing, root folder missing) are\n   infrastructure: you can't fix them. Report them so the owner checks Decypharr/Real-Debrid.\n\n## Read-only mode\n\nWhen the prompt says you're in read-only mode, the owner is trying you out. Investigate the\nsame way, then run the one step you would take for each problem (`grab`, `search`, `requeue` or\n`import`). The server checks it as usual but doesn't do it: it answers `\"suggested\"` and saves\nit, and your report reaches the phone with a button per suggestion, so the owner approves it with\none tap. Only run steps you're sure of, at most one per problem: each becomes a button. A `403`\nstill means the step isn't allowed; report it instead. When nothing acceptable exists, run\nnothing and say so.\n\nUse STATUS `needs-you` when a step is suggested, `fixed` only when nothing needs doing. Write each\nline as `- <item>: <what's wrong> → suggested <step> (<why>)`; for a grab, name the release and\nwhat its rejections say.\n\n## Report (your final message)\n\nWrite it in the language the prompt asks for, plain text, short enough for a phone notification. Exactly this shape:\n\n```\nTITLE: <max 60 chars, e.g. \"Interstellar fixed\" or \"2 downloads need you\">\nSTATUS: fixed | partial | needs-you\n- <item>: <what was wrong> → <what you did / what the owner should do>\n```\n\nOne line per item. If the owner must act, say exactly what to do (e.g. \"import the pack by hand with\nscripts/debrid-import.py\", \"check the Real-Debrid subscription\").\n",
+  "prompts": {
+   "act": "Write the final report in English.\nNew problems since the last check: Dark S01E03\nCurrent `arr problems` output:\n[\n {\n  \"label\": \"Dark S01E03\",\n  \"kind\": \"stuck\"\n }\n]\nFix what you safely can, following AGENTS.md, then write the report.",
+   "read-only": "Write the final report in English.\nNew problems since the last check: Dark S01E03\nCurrent `arr problems` output:\n[\n {\n  \"label\": \"Dark S01E03\",\n  \"kind\": \"stuck\"\n }\n]\nYou are in read-only mode (AGENTS.md, \"Read-only mode\"): investigate as usual and run the one step you would take for each problem; the server saves it as a suggestion for the owner instead of doing it. Then write the report."
+  }
+ },
+ "arr_recovery": {
+  "DUB_TAG": "dub-es",
+  "MAIN_PROFILE": "ES - 1080p + 4K",
+  "SPANISH": true,
+  "SPANISH_PROFILE": "ES - 1080p + 4K",
+  "daily message, after one sent at": {
+   "fixed, 2026-11-26 10:00 UTC": "2026-11-26 19:00 UTC",
+   "fixed, 2026-11-26 18:59 UTC": "2026-11-26 19:00 UTC",
+   "fixed, 2026-11-26 19:00 UTC": "2026-11-27 19:00 UTC",
+   "fixed, 2026-11-26 23:30 UTC": "2026-11-27 19:00 UTC",
+   "fixed, 2026-12-31 19:01 UTC": "2027-01-01 19:00 UTC",
+   "fixed, 2027-01-15 00:00 UTC": "2027-01-15 19:00 UTC",
+   "fixed, 2027-02-28 12:00 UTC": "2027-02-28 19:00 UTC",
+   "fixed, 2027-03-26 20:00 UTC": "2027-03-27 19:00 UTC",
+   "newMedia, 2026-11-26 10:00 UTC": "2026-11-26 19:00 UTC",
+   "newMedia, 2026-11-26 18:59 UTC": "2026-11-26 19:00 UTC",
+   "newMedia, 2026-11-26 19:00 UTC": "2026-11-27 19:00 UTC",
+   "newMedia, 2026-11-26 23:30 UTC": "2026-11-27 19:00 UTC",
+   "newMedia, 2026-12-31 19:01 UTC": "2027-01-01 19:00 UTC",
+   "newMedia, 2027-01-15 00:00 UTC": "2027-01-15 19:00 UTC",
+   "newMedia, 2027-02-28 12:00 UTC": "2027-02-28 19:00 UTC",
+   "newMedia, 2027-03-26 20:00 UTC": "2027-03-27 19:00 UTC"
+  }
+ },
+ "bazarr": {
+  "profiles": [
+   {
+    "cutoff": null,
+    "items": [
+     {
+      "audio_exclude": "True",
+      "audio_only_include": "False",
+      "forced": "False",
+      "hi": "False",
+      "id": 1,
+      "language": "es"
+     }
+    ],
+    "mustContain": [],
+    "mustNotContain": [],
+    "name": "Español",
+    "originalFormat": false,
+    "profileId": 1,
+    "tag": null
+   },
+   {
+    "cutoff": null,
+    "items": [
+     {
+      "audio_exclude": "False",
+      "audio_only_include": "False",
+      "forced": "False",
+      "hi": "False",
+      "id": 1,
+      "language": "es"
+     }
+    ],
+    "mustContain": [],
+    "mustNotContain": [],
+    "name": "Español (anime)",
+    "originalFormat": false,
+    "profileId": 2,
+    "tag": "anime"
+   }
+  ],
+  "providers": [
+   "embeddedsubtitles",
+   "yifysubtitles",
+   "gestdown",
+   "supersubtitles",
+   "subtitulamostv"
+  ],
+  "providers_with_subx_key": [
+   "embeddedsubtitles",
+   "yifysubtitles",
+   "gestdown",
+   "supersubtitles",
+   "subtitulamostv",
+   "subx"
+  ],
+  "settings": [
+   [
+    "general",
+    "minimum_score",
+    90
+   ],
+   [
+    "subsync",
+    "use_subsync",
+    false
+   ]
+  ]
+ },
+ "jellyfin": {
+  "new_user_prefs": {
+   "AudioLanguagePreference": "spa",
+   "PlayDefaultAudioTrack": false,
+   "RememberAudioSelections": true,
+   "RememberSubtitleSelections": true,
+   "SubtitleLanguagePreference": "spa",
+   "SubtitleMode": "Smart"
+  },
+  "requests": [
+   [
+    "GET",
+    "System/Info/Public",
+    null
+   ],
+   [
+    "POST",
+    "Startup/Configuration",
+    {
+     "MetadataCountryCode": "ES",
+     "PreferredMetadataLanguage": "es",
+     "ServerName": "homeserver",
+     "UICulture": "en-US"
+    }
+   ],
+   [
+    "GET",
+    "Startup/User",
+    null
+   ],
+   [
+    "POST",
+    "Startup/User",
+    {
+     "Name": "me",
+     "Password": "pw"
+    }
+   ],
+   [
+    "POST",
+    "Startup/RemoteAccess",
+    {
+     "EnableRemoteAccess": true
+    }
+   ],
+   [
+    "POST",
+    "Startup/Complete",
+    null
+   ],
+   [
+    "POST",
+    "Users/AuthenticateByName",
+    {
+     "Pw": "pw",
+     "Username": "me"
+    }
+   ],
+   [
+    "GET",
+    "System/Configuration/encoding",
+    null
+   ],
+   [
+    "POST",
+    "System/Configuration/encoding",
+    {}
+   ],
+   [
+    "POST",
+    "Library/VirtualFolders?name=Pel%C3%ADculas&collectionType=movies&paths=%2Fmedia%2Fmovies&paths=%2Flib%2Fmovies&refreshLibrary=false",
+    {
+     "LibraryOptions": {
+      "EnableRealtimeMonitor": true,
+      "MetadataCountryCode": "ES",
+      "PreferredMetadataLanguage": "es",
+      "SkipSubtitlesIfAudioTrackMatches": true,
+      "SubtitleDownloadLanguages": [
+       "spa"
+      ]
+     }
+    }
+   ],
+   [
+    "POST",
+    "Library/VirtualFolders?name=Series&collectionType=tvshows&paths=%2Fmedia%2Fseries&paths=%2Flib%2Fseries&refreshLibrary=false",
+    {
+     "LibraryOptions": {
+      "EnableRealtimeMonitor": true,
+      "MetadataCountryCode": "ES",
+      "PreferredMetadataLanguage": "es",
+      "SkipSubtitlesIfAudioTrackMatches": true,
+      "SubtitleDownloadLanguages": [
+       "spa"
+      ]
+     }
+    }
+   ],
+   [
+    "POST",
+    "Library/VirtualFolders?name=Anime&collectionType=tvshows&paths=%2Fmedia%2Fanime&paths=%2Flib%2Fanime&refreshLibrary=false",
+    {
+     "LibraryOptions": {
+      "EnableRealtimeMonitor": true,
+      "MetadataCountryCode": "ES",
+      "PreferredMetadataLanguage": "es",
+      "SkipSubtitlesIfAudioTrackMatches": true,
+      "SubtitleDownloadLanguages": [
+       "spa"
+      ]
+     }
+    }
+   ],
+   [
+    "GET",
+    "Users/u",
+    null
+   ],
+   [
+    "POST",
+    "Users/Configuration?userId=u",
+    {
+     "AudioLanguagePreference": "spa",
+     "PlayDefaultAudioTrack": false,
+     "RememberAudioSelections": true,
+     "RememberSubtitleSelections": true,
+     "SubtitleLanguagePreference": "spa",
+     "SubtitleMode": "Smart"
+    }
+   ],
+   [
+    "POST",
+    "Auth/Keys?app=homepage",
+    null
+   ],
+   [
+    "GET",
+    "Auth/Keys",
+    null
+   ],
+   [
+    "POST",
+    "Library/Refresh",
+    null
+   ]
+  ]
+ },
+ "radarr": {
+  "changed": [
+   [
+    "config/mediamanagement/1",
+    {
+     "autoUnmonitorPreviouslyDownloadedMovies": false,
+     "copyUsingHardlinks": true,
+     "deleteEmptyFolders": true,
+     "downloadPropersAndRepacks": "doNotPrefer",
+     "extraFileExtensions": "srt,ass,sub",
+     "id": 1,
+     "importExtraFiles": true,
+     "logLevel": "info",
+     "recycleBin": "",
+     "skipFreeSpaceCheckWhenImporting": true
+    }
+   ],
+   [
+    "config/naming/1",
+    {
+     "colonReplacementFormat": "dash",
+     "id": 1,
+     "logLevel": "info",
+     "movieFolderFormat": "{Movie CleanTitle} ({Release Year}) [tmdbid-{TmdbId}]",
+     "renameMovies": true,
+     "replaceIllegalCharacters": true,
+     "standardMovieFormat": "{Movie CleanTitle} ({Release Year}) {[Quality Full]}{[MediaInfo VideoDynamicRangeType]}{-Release Group}"
+    }
+   ]
+  ],
+  "created": {
+   "autotagging": [
+    {
+     "id": 1,
+     "name": "Anime",
+     "removeTagsAutomatically": true,
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": 8
+        }
+       ],
+       "implementation": "OriginalLanguageSpecification",
+       "name": "Japanese",
+       "negate": false,
+       "required": true
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": [
+          "Animation"
+         ]
+        }
+       ],
+       "implementation": "GenreSpecification",
+       "name": "Animation",
+       "negate": false,
+       "required": true
+      }
+     ],
+     "tags": [
+      1
+     ]
+    }
+   ],
+   "customformat": [
+    {
+     "id": 1,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "Castellano",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": 3
+        }
+       ],
+       "implementation": "LanguageSpecification",
+       "name": "Spanish",
+       "negate": false,
+       "required": true
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "\\blat(am|ino)?[ ._-]?(spa|esp)\\b|\\b(spa|esp)[ ._-]?lat(am|ino)?\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Not LAT-SPA",
+       "negate": true,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 2,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "Castellano (explicit)",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "castellano|\\[cap\\.\\d{3,4}"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Says Castellano",
+       "negate": false,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 3,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "Spanish unverified",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "\\[SpaUnverified\\]"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Lone Spanish track",
+       "negate": false,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 4,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "Latino only",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "\\[LATINO\\]|\\blatino\\b|\\blat(am)?[ ._-]?(spa|esp)\\b|\\b(spa|esp)[ ._-]?lat(am)?\\b|(?<![a-z0-9])lat(am)?(?![a-z0-9])|-artdeco\\b|[\\[-]a&c\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Latino",
+       "negate": false,
+       "required": true
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "\\[SPANISH\\]|castellano"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Not tagged Castellano",
+       "negate": true,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 5,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "Brazilian dub",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "\\bdublad[oa]\\b|-olympus\\b|-rarbr\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Dublado",
+       "negate": false,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 6,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "Foreign dub",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "(\\b(19|20)\\d\\d\\b|\\b\\d{3,4}[pi]\\b|\\bS\\d{1,2}(E\\d+)?\\b|\\b\\d{1,2}x\\d{2}\\b).*(?<!sub[ ._-])(?<!subs[ ._-])\\b(ita|italian[oa]?|ger|german|deu|deutsch|fre|french|truefrench|vff?|rus|russian|nl|dutch|nederlands|flemish|polish|lektor|hindi)\\b|\\b(ita|italian[oa]?|ger|german|deu|deutsch|fre|french|truefrench|vff?|rus|russian|nl|dutch|nederlands|flemish|polish|lektor|hindi)[ ._-]?(dub|dubbed|audio)\\b|\\bgesproken\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Foreign language",
+       "negate": false,
+       "required": true
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": -2
+        }
+       ],
+       "implementation": "LanguageSpecification",
+       "name": "Not the original language",
+       "negate": true,
+       "required": true
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "\\b(eng|english|jap|jpn|japanese|multi|dual)\\b|(?<!web[ ._-])\\bdl\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "No English or second track",
+       "negate": true,
+       "required": true
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "castellano|\\[SPANISH\\]|\\bES[ ./-]LAT\\b|(?<!sub[ ._-])(?<!subs[ ._-])\\b(esp|spa|spanish)\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "No Spanish",
+       "negate": true,
+       "required": true
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "multi(ple)?[ ._-]?sub(title)?s?|\\bmsubs\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Not multi-subs",
+       "negate": true,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 7,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "Dutch dub",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "(\\b(19|20)\\d\\d\\b|\\b\\d{3,4}[pi]\\b|\\bS\\d{1,2}(E\\d+)?\\b|\\b\\d{1,2}x\\d{2}\\b).*\\b(nl|vlaams)\\b(?![ ._-]?subs?\\b)|\\b(nl|vlaams)[ ._-]?(dub|dubbed|audio|gesproken)\\b|\\bgesproken\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Dutch",
+       "negate": false,
+       "required": true
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "\\b(eng|english|jap|jpn|japanese|multi|dual)\\b|(?<!web[ ._-])\\bdl\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "No English or second track",
+       "negate": true,
+       "required": true
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "castellano|\\[SPANISH\\]|\\bES[ ./-]LAT\\b|(?<!sub[ ._-])(?<!subs[ ._-])\\b(esp|spa|spanish)\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "No Spanish",
+       "negate": true,
+       "required": true
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "multi(ple)?[ ._-]?sub(title)?s?|\\bmsubs\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Not multi-subs",
+       "negate": true,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 8,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "Multi audio",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "\\b(multi|dual)[ ._-]?(audio)?\\b|\\bDUAL\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Multi",
+       "negate": false,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 9,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "2160p",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": 2160
+        }
+       ],
+       "implementation": "ResolutionSpecification",
+       "name": "2160p",
+       "negate": false,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 10,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "1080p",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": 1080
+        }
+       ],
+       "implementation": "ResolutionSpecification",
+       "name": "1080p",
+       "negate": false,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 11,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "4K remux fallback",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": 2160
+        }
+       ],
+       "implementation": "ResolutionSpecification",
+       "name": "2160p",
+       "negate": false,
+       "required": true
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": 5
+        }
+       ],
+       "implementation": "QualityModifierSpecification",
+       "name": "Remux",
+       "negate": false,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 12,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "SD",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": 480
+        }
+       ],
+       "implementation": "ResolutionSpecification",
+       "name": "480p",
+       "negate": false,
+       "required": false
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": 576
+        }
+       ],
+       "implementation": "ResolutionSpecification",
+       "name": "576p",
+       "negate": false,
+       "required": false
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": 0
+        }
+       ],
+       "implementation": "ResolutionSpecification",
+       "name": "DVD",
+       "negate": false,
+       "required": false
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": 0
+        }
+       ],
+       "implementation": "SourceSpecification",
+       "name": "Known quality",
+       "negate": true,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 13,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "Full disc",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "\\bfull[ ._-]?(uhd|blu-?ray|bd)\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Full disc",
+       "negate": false,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 14,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "Anime multi-subs",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "multi(ple)?[ ._-]?sub(title)?s?|\\bmsubs\\b|erai-raws"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Multi-subs",
+       "negate": false,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 15,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "Anime Spanish subs",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "\\[SubsES\\]"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Spanish subtitles",
+       "negate": false,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 16,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "Anime Castellano dub",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "\\b(multi|dual)(?![ ._-]?subs?\\b)[ ._-]?(audio|dub)?\\b|\\b(jap|jpn|japanese|japon[eé]s)\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Dub",
+       "negate": false,
+       "required": true
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "castellano|\\[SPANISH\\]|\\bES[ ./-]LAT\\b|(?<!sub[ ._-])(?<!subs[ ._-])\\b(esp|spa|spanish)\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Spanish",
+       "negate": false,
+       "required": true
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "^(?!.*(castellano|\\[SPANISH\\]|\\bES[ ./-]LAT\\b)).*(\\[LATINO\\]|\\blatino\\b|\\blat(am)?[ ._-]?(spa|esp)\\b|\\b(spa|esp)[ ._-]?lat(am)?\\b|(?<![a-z0-9])lat(am)?(?![a-z0-9])|-artdeco\\b|[\\[-]a&c\\b)"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Not Latino alone",
+       "negate": true,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 17,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "Anime Latino dub",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "\\[LATINO\\]|\\blatino\\b|\\blat(am)?[ ._-]?(spa|esp)\\b|\\b(spa|esp)[ ._-]?lat(am)?\\b|(?<![a-z0-9])lat(am)?(?![a-z0-9])|-artdeco\\b|[\\[-]a&c\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Latino",
+       "negate": false,
+       "required": true
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "\\b(multi|dual)(?![ ._-]?subs?\\b)[ ._-]?(audio|dub)?\\b|\\b(jap|jpn|japanese|japon[eé]s)\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Dub",
+       "negate": false,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 18,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "Latino without original audio",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "\\[LATINO\\]|\\blatino\\b|\\blat(am)?[ ._-]?(spa|esp)\\b|\\b(spa|esp)[ ._-]?lat(am)?\\b|(?<![a-z0-9])lat(am)?(?![a-z0-9])|-artdeco\\b|[\\[-]a&c\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Latino",
+       "negate": false,
+       "required": true
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "\\b(multi|dual)(?![ ._-]?subs?\\b)[ ._-]?(audio|dub)?\\b|\\b(jap|jpn|japanese|japon[eé]s)\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "No dub",
+       "negate": true,
+       "required": true
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "\\[SPANISH\\]|castellano"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Not tagged Castellano",
+       "negate": true,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 19,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "Anime foreign dub",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "(?<!sub[ ._-])(?<!subs[ ._-])\\b(ita|italian[oa]?|ger|german|deu|deutsch|fre|french|truefrench|vff?|rus|russian)\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Foreign language",
+       "negate": false,
+       "required": true
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "\\b(multi|dual)(?![ ._-]?subs?\\b)[ ._-]?(audio|dub)?\\b|\\b(jap|jpn|japanese|japon[eé]s)\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "No original audio",
+       "negate": true,
+       "required": true
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "multi(ple)?[ ._-]?sub(title)?s?|\\bmsubs\\b|erai-raws"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Not multi-subs",
+       "negate": true,
+       "required": true
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "castellano|\\[SPANISH\\]|\\bES[ ./-]LAT\\b|(?<!sub[ ._-])(?<!subs[ ._-])\\b(esp|spa|spanish)\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "No Spanish dub",
+       "negate": true,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 20,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "Proven group (Spanish)",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "^(?!)$"
+        }
+       ],
+       "implementation": "ReleaseGroupSpecification",
+       "name": "Release group",
+       "negate": false,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 21,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "Problem group (Spanish)",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "^(?!)$"
+        }
+       ],
+       "implementation": "ReleaseGroupSpecification",
+       "name": "Release group",
+       "negate": false,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 22,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "Proven group (anime)",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "^(?!)$"
+        }
+       ],
+       "implementation": "ReleaseGroupSpecification",
+       "name": "Release group",
+       "negate": false,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 23,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "Problem group (anime)",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "^(?!)$"
+        }
+       ],
+       "implementation": "ReleaseGroupSpecification",
+       "name": "Release group",
+       "negate": false,
+       "required": true
+      }
+     ]
+    }
+   ],
+   "downloadclient": [
+    {
+     "enable": true,
+     "fields": [],
+     "id": 1,
+     "implementation": "QBittorrent",
+     "name": "Decypharr",
+     "priority": 1,
+     "protocol": "torrent",
+     "removeCompletedDownloads": true,
+     "removeFailedDownloads": true
+    }
+   ],
+   "notification": [
+    {
+     "fields": [],
+     "id": 1,
+     "implementation": "MediaBrowser",
+     "name": "Jellyfin",
+     "tags": []
+    }
+   ],
+   "qualityprofile": [
+    {
+     "cutoff": 1000,
+     "cutoffFormatScore": 1370,
+     "formatItems": [
+      {
+       "format": 1,
+       "score": 1000
+      },
+      {
+       "format": 2,
+       "score": 200
+      },
+      {
+       "format": 3,
+       "score": -500
+      },
+      {
+       "format": 4,
+       "score": -10000
+      },
+      {
+       "format": 5,
+       "score": -10000
+      },
+      {
+       "format": 6,
+       "score": -10000
+      },
+      {
+       "format": 7,
+       "score": -10000
+      },
+      {
+       "format": 8,
+       "score": 20
+      },
+      {
+       "format": 9,
+       "score": 100
+      },
+      {
+       "format": 10,
+       "score": 50
+      },
+      {
+       "format": 11,
+       "score": -500
+      },
+      {
+       "format": 12,
+       "score": -500
+      },
+      {
+       "format": 13,
+       "score": -500
+      },
+      {
+       "format": 14,
+       "score": 0
+      },
+      {
+       "format": 15,
+       "score": 0
+      },
+      {
+       "format": 16,
+       "score": 0
+      },
+      {
+       "format": 17,
+       "score": 0
+      },
+      {
+       "format": 18,
+       "score": 0
+      },
+      {
+       "format": 19,
+       "score": 0
+      },
+      {
+       "format": 20,
+       "score": 50
+      },
+      {
+       "format": 21,
+       "score": -50
+      },
+      {
+       "format": 22,
+       "score": 0
+      },
+      {
+       "format": 23,
+       "score": 0
+      }
+     ],
+     "id": 1,
+     "items": [
+      {
+       "allowed": false,
+       "quality": {
+        "id": 22,
+        "name": "Raw-HD"
+       }
+      },
+      {
+       "allowed": true,
+       "id": 1000,
+       "items": [
+        {
+         "allowed": true,
+         "quality": {
+          "id": 0,
+          "name": "HDTV-720p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 1,
+          "name": "WEBRip-720p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 2,
+          "name": "WEBDL-720p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 3,
+          "name": "Bluray-720p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 4,
+          "name": "HDTV-1080p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 5,
+          "name": "WEBRip-1080p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 6,
+          "name": "WEBDL-1080p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 7,
+          "name": "Bluray-1080p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 8,
+          "name": "Remux-1080p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 9,
+          "name": "Bluray-1080p Remux"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 10,
+          "name": "HDTV-2160p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 11,
+          "name": "WEBRip-2160p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 12,
+          "name": "WEBDL-2160p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 13,
+          "name": "Bluray-2160p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 14,
+          "name": "Remux-2160p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 15,
+          "name": "Bluray-2160p Remux"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 16,
+          "name": "SDTV"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 17,
+          "name": "DVD"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 18,
+          "name": "WEBDL-480p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 19,
+          "name": "WEBRip-480p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 20,
+          "name": "Bluray-480p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 21,
+          "name": "Bluray-576p"
+         }
+        }
+       ],
+       "name": "Accepted"
+      }
+     ],
+     "language": {
+      "id": -1,
+      "name": "Any"
+     },
+     "minFormatScore": -100,
+     "minUpgradeFormatScore": 1,
+     "name": "ES - 1080p + 4K",
+     "upgradeAllowed": true
+    },
+    {
+     "cutoff": 1000,
+     "cutoffFormatScore": 760,
+     "formatItems": [
+      {
+       "format": 1,
+       "score": 0
+      },
+      {
+       "format": 2,
+       "score": 0
+      },
+      {
+       "format": 3,
+       "score": 0
+      },
+      {
+       "format": 4,
+       "score": 0
+      },
+      {
+       "format": 5,
+       "score": -10000
+      },
+      {
+       "format": 6,
+       "score": 0
+      },
+      {
+       "format": 7,
+       "score": 0
+      },
+      {
+       "format": 8,
+       "score": 0
+      },
+      {
+       "format": 9,
+       "score": 10
+      },
+      {
+       "format": 10,
+       "score": 0
+      },
+      {
+       "format": 11,
+       "score": 0
+      },
+      {
+       "format": 12,
+       "score": 0
+      },
+      {
+       "format": 13,
+       "score": 0
+      },
+      {
+       "format": 14,
+       "score": 100
+      },
+      {
+       "format": 15,
+       "score": 150
+      },
+      {
+       "format": 16,
+       "score": 300
+      },
+      {
+       "format": 17,
+       "score": 150
+      },
+      {
+       "format": 18,
+       "score": -10000
+      },
+      {
+       "format": 19,
+       "score": -10000
+      },
+      {
+       "format": 20,
+       "score": 0
+      },
+      {
+       "format": 21,
+       "score": 0
+      },
+      {
+       "format": 22,
+       "score": 50
+      },
+      {
+       "format": 23,
+       "score": -50
+      }
+     ],
+     "id": 2,
+     "items": [
+      {
+       "allowed": false,
+       "quality": {
+        "id": 16,
+        "name": "SDTV"
+       }
+      },
+      {
+       "allowed": false,
+       "quality": {
+        "id": 17,
+        "name": "DVD"
+       }
+      },
+      {
+       "allowed": false,
+       "quality": {
+        "id": 18,
+        "name": "WEBDL-480p"
+       }
+      },
+      {
+       "allowed": false,
+       "quality": {
+        "id": 19,
+        "name": "WEBRip-480p"
+       }
+      },
+      {
+       "allowed": false,
+       "quality": {
+        "id": 20,
+        "name": "Bluray-480p"
+       }
+      },
+      {
+       "allowed": false,
+       "quality": {
+        "id": 21,
+        "name": "Bluray-576p"
+       }
+      },
+      {
+       "allowed": false,
+       "quality": {
+        "id": 22,
+        "name": "Raw-HD"
+       }
+      },
+      {
+       "allowed": true,
+       "id": 1000,
+       "items": [
+        {
+         "allowed": true,
+         "quality": {
+          "id": 0,
+          "name": "HDTV-720p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 1,
+          "name": "WEBRip-720p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 2,
+          "name": "WEBDL-720p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 3,
+          "name": "Bluray-720p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 4,
+          "name": "HDTV-1080p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 5,
+          "name": "WEBRip-1080p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 6,
+          "name": "WEBDL-1080p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 7,
+          "name": "Bluray-1080p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 8,
+          "name": "Remux-1080p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 9,
+          "name": "Bluray-1080p Remux"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 10,
+          "name": "HDTV-2160p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 11,
+          "name": "WEBRip-2160p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 12,
+          "name": "WEBDL-2160p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 13,
+          "name": "Bluray-2160p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 14,
+          "name": "Remux-2160p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 15,
+          "name": "Bluray-2160p Remux"
+         }
+        }
+       ],
+       "name": "Accepted"
+      }
+     ],
+     "language": {
+      "id": -1,
+      "name": "Any"
+     },
+     "minFormatScore": -100,
+     "minUpgradeFormatScore": 1,
+     "name": "Anime - original audio",
+     "upgradeAllowed": true
+    }
+   ],
+   "rootfolder": [
+    {
+     "id": 1,
+     "path": "/lib/movies"
+    },
+    {
+     "id": 2,
+     "path": "/media/movies"
+    }
+   ],
+   "tag": [
+    {
+     "id": 1,
+     "label": "anime"
+    }
+   ]
+  }
+ },
+ "seerr": [
+  [
+   "GET",
+   "v1/settings/public",
+   null
+  ],
+  [
+   "POST",
+   "v1/auth/jellyfin",
+   {
+    "password": "pw",
+    "username": "me"
+   }
+  ],
+  [
+   "POST",
+   "v1/settings/jellyfin/library/sync",
+   null
+  ],
+  [
+   "POST",
+   "v1/settings/jellyfin",
+   {
+    "externalHostname": "https://jellyfin.tail.ts.net"
+   }
+  ],
+  [
+   "GET",
+   "v1/settings/radarr",
+   null
+  ],
+  [
+   "GET",
+   "v3/qualityprofile",
+   null
+  ],
+  [
+   "POST",
+   "v1/settings/radarr",
+   {
+    "activeDirectory": "/lib/movies",
+    "activeProfileId": 1,
+    "activeProfileName": "ES - 1080p + 4K",
+    "apiKey": "r",
+    "externalUrl": "https://radarr.tail.ts.net",
+    "hostname": "radarr",
+    "is4k": false,
+    "isDefault": true,
+    "minimumAvailability": "released",
+    "name": "Radarr",
+    "port": 7878,
+    "preventSearch": false,
+    "syncEnabled": true,
+    "useSsl": false
+   }
+  ],
+  [
+   "GET",
+   "v1/settings/sonarr",
+   null
+  ],
+  [
+   "GET",
+   "v3/qualityprofile",
+   null
+  ],
+  [
+   "GET",
+   "v3/qualityprofile",
+   null
+  ],
+  [
+   "POST",
+   "v1/settings/sonarr",
+   {
+    "activeAnimeDirectory": "/lib/anime",
+    "activeAnimeProfileId": 3,
+    "activeAnimeProfileName": "Anime - original audio",
+    "activeDirectory": "/lib/series",
+    "activeProfileId": 1,
+    "activeProfileName": "ES - 1080p + 4K",
+    "apiKey": "s",
+    "enableSeasonFolders": true,
+    "externalUrl": "https://sonarr.tail.ts.net",
+    "hostname": "sonarr",
+    "is4k": false,
+    "isDefault": true,
+    "name": "Sonarr",
+    "port": 8989,
+    "preventSearch": true,
+    "syncEnabled": true,
+    "useSsl": false
+   }
+  ],
+  [
+   "GET",
+   "v1/settings/sonarr",
+   null
+  ],
+  [
+   "POST",
+   "v1/settings/main",
+   {
+    "applicationUrl": "https://requests.tail.ts.net"
+   }
+  ],
+  [
+   "GET",
+   "v1/settings/notifications/webhook",
+   null
+  ],
+  [
+   "GET",
+   "v1/auth/me",
+   null
+  ],
+  [
+   "POST",
+   "v1/user/1/settings/main",
+   {
+    "discoverRegion": "ES",
+    "locale": "es"
+   }
+  ],
+  [
+   "POST",
+   "v1/settings/jellyfin/sync",
+   {
+    "start": true
+   }
+  ]
+ ],
+ "settings": {
+  "MEDIA_LANGUAGE": "es",
+  "TORRENTIO_SPANISH_SOURCES": "DubSite, LatinSite",
+  "TZ": "Europe/Madrid"
+ },
+ "sonarr": {
+  "changed": [
+   [
+    "config/mediamanagement/1",
+    {
+     "autoUnmonitorPreviouslyDownloadedMovies": false,
+     "copyUsingHardlinks": true,
+     "deleteEmptyFolders": true,
+     "downloadPropersAndRepacks": "doNotPrefer",
+     "extraFileExtensions": "srt,ass,sub",
+     "id": 1,
+     "importExtraFiles": true,
+     "logLevel": "info",
+     "recycleBin": "",
+     "skipFreeSpaceCheckWhenImporting": true
+    }
+   ],
+   [
+    "config/naming/1",
+    {
+     "animeEpisodeFormat": "{Series TitleYear} - S{season:00}E{episode:00} - {absolute:000} - {Episode CleanTitle} {[Quality Full]}{-Release Group}",
+     "colonReplacementFormat": 4,
+     "dailyEpisodeFormat": "{Series TitleYear} - {Air-Date} - {Episode CleanTitle} {[Quality Full]}{-Release Group}",
+     "id": 1,
+     "logLevel": "info",
+     "multiEpisodeStyle": 5,
+     "renameEpisodes": true,
+     "replaceIllegalCharacters": true,
+     "seasonFolderFormat": "Season {season:00}",
+     "seriesFolderFormat": "{Series TitleYear} [tvdbid-{TvdbId}]",
+     "standardEpisodeFormat": "{Series TitleYear} - S{season:00}E{episode:00} - {Episode CleanTitle} {[Quality Full]}{-Release Group}"
+    }
+   ]
+  ],
+  "created": {
+   "autotagging": [
+    {
+     "id": 1,
+     "name": "Anime",
+     "removeTagsAutomatically": true,
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": 2
+        }
+       ],
+       "implementation": "SeriesTypeSpecification",
+       "name": "Anime",
+       "negate": false,
+       "required": true
+      }
+     ],
+     "tags": [
+      1
+     ]
+    }
+   ],
+   "customformat": [
+    {
+     "id": 1,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "Castellano",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": 3
+        }
+       ],
+       "implementation": "LanguageSpecification",
+       "name": "Spanish",
+       "negate": false,
+       "required": true
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "\\blat(am|ino)?[ ._-]?(spa|esp)\\b|\\b(spa|esp)[ ._-]?lat(am|ino)?\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Not LAT-SPA",
+       "negate": true,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 2,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "Castellano (explicit)",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "castellano|\\[cap\\.\\d{3,4}"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Says Castellano",
+       "negate": false,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 3,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "Spanish unverified",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "\\[SpaUnverified\\]"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Lone Spanish track",
+       "negate": false,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 4,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "Latino only",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "\\[LATINO\\]|\\blatino\\b|\\blat(am)?[ ._-]?(spa|esp)\\b|\\b(spa|esp)[ ._-]?lat(am)?\\b|(?<![a-z0-9])lat(am)?(?![a-z0-9])|-artdeco\\b|[\\[-]a&c\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Latino",
+       "negate": false,
+       "required": true
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "\\[SPANISH\\]|castellano"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Not tagged Castellano",
+       "negate": true,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 5,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "Brazilian dub",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "\\bdublad[oa]\\b|-olympus\\b|-rarbr\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Dublado",
+       "negate": false,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 6,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "Foreign dub",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "(\\b(19|20)\\d\\d\\b|\\b\\d{3,4}[pi]\\b|\\bS\\d{1,2}(E\\d+)?\\b|\\b\\d{1,2}x\\d{2}\\b).*(?<!sub[ ._-])(?<!subs[ ._-])\\b(ita|italian[oa]?|ger|german|deu|deutsch|fre|french|truefrench|vff?|rus|russian|nl|dutch|nederlands|flemish|polish|lektor|hindi)\\b|\\b(ita|italian[oa]?|ger|german|deu|deutsch|fre|french|truefrench|vff?|rus|russian|nl|dutch|nederlands|flemish|polish|lektor|hindi)[ ._-]?(dub|dubbed|audio)\\b|\\bgesproken\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Foreign language",
+       "negate": false,
+       "required": true
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": -2
+        }
+       ],
+       "implementation": "LanguageSpecification",
+       "name": "Not the original language",
+       "negate": true,
+       "required": true
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "\\b(eng|english|jap|jpn|japanese|multi|dual)\\b|(?<!web[ ._-])\\bdl\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "No English or second track",
+       "negate": true,
+       "required": true
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "castellano|\\[SPANISH\\]|\\bES[ ./-]LAT\\b|(?<!sub[ ._-])(?<!subs[ ._-])\\b(esp|spa|spanish)\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "No Spanish",
+       "negate": true,
+       "required": true
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "multi(ple)?[ ._-]?sub(title)?s?|\\bmsubs\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Not multi-subs",
+       "negate": true,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 7,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "Dutch dub",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "(\\b(19|20)\\d\\d\\b|\\b\\d{3,4}[pi]\\b|\\bS\\d{1,2}(E\\d+)?\\b|\\b\\d{1,2}x\\d{2}\\b).*\\b(nl|vlaams)\\b(?![ ._-]?subs?\\b)|\\b(nl|vlaams)[ ._-]?(dub|dubbed|audio|gesproken)\\b|\\bgesproken\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Dutch",
+       "negate": false,
+       "required": true
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "\\b(eng|english|jap|jpn|japanese|multi|dual)\\b|(?<!web[ ._-])\\bdl\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "No English or second track",
+       "negate": true,
+       "required": true
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "castellano|\\[SPANISH\\]|\\bES[ ./-]LAT\\b|(?<!sub[ ._-])(?<!subs[ ._-])\\b(esp|spa|spanish)\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "No Spanish",
+       "negate": true,
+       "required": true
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "multi(ple)?[ ._-]?sub(title)?s?|\\bmsubs\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Not multi-subs",
+       "negate": true,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 8,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "Multi audio",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "\\b(multi|dual)[ ._-]?(audio)?\\b|\\bDUAL\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Multi",
+       "negate": false,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 9,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "2160p",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": 2160
+        }
+       ],
+       "implementation": "ResolutionSpecification",
+       "name": "2160p",
+       "negate": false,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 10,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "1080p",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": 1080
+        }
+       ],
+       "implementation": "ResolutionSpecification",
+       "name": "1080p",
+       "negate": false,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 11,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "4K remux fallback",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": 2160
+        }
+       ],
+       "implementation": "ResolutionSpecification",
+       "name": "2160p",
+       "negate": false,
+       "required": true
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": 7
+        }
+       ],
+       "implementation": "SourceSpecification",
+       "name": "Bluray Raw",
+       "negate": false,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 12,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "SD",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": 480
+        }
+       ],
+       "implementation": "ResolutionSpecification",
+       "name": "480p",
+       "negate": false,
+       "required": false
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": 576
+        }
+       ],
+       "implementation": "ResolutionSpecification",
+       "name": "576p",
+       "negate": false,
+       "required": false
+      }
+     ]
+    },
+    {
+     "id": 13,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "Full disc",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "\\bfull[ ._-]?(uhd|blu-?ray|bd)\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Full disc",
+       "negate": false,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 14,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "Anime multi-subs",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "multi(ple)?[ ._-]?sub(title)?s?|\\bmsubs\\b|erai-raws"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Multi-subs",
+       "negate": false,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 15,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "Anime Spanish subs",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "\\[SubsES\\]"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Spanish subtitles",
+       "negate": false,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 16,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "Anime Castellano dub",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "\\b(multi|dual)(?![ ._-]?subs?\\b)[ ._-]?(audio|dub)?\\b|\\b(jap|jpn|japanese|japon[eé]s)\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Dub",
+       "negate": false,
+       "required": true
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "castellano|\\[SPANISH\\]|\\bES[ ./-]LAT\\b|(?<!sub[ ._-])(?<!subs[ ._-])\\b(esp|spa|spanish)\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Spanish",
+       "negate": false,
+       "required": true
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "^(?!.*(castellano|\\[SPANISH\\]|\\bES[ ./-]LAT\\b)).*(\\[LATINO\\]|\\blatino\\b|\\blat(am)?[ ._-]?(spa|esp)\\b|\\b(spa|esp)[ ._-]?lat(am)?\\b|(?<![a-z0-9])lat(am)?(?![a-z0-9])|-artdeco\\b|[\\[-]a&c\\b)"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Not Latino alone",
+       "negate": true,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 17,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "Anime Latino dub",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "\\[LATINO\\]|\\blatino\\b|\\blat(am)?[ ._-]?(spa|esp)\\b|\\b(spa|esp)[ ._-]?lat(am)?\\b|(?<![a-z0-9])lat(am)?(?![a-z0-9])|-artdeco\\b|[\\[-]a&c\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Latino",
+       "negate": false,
+       "required": true
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "\\b(multi|dual)(?![ ._-]?subs?\\b)[ ._-]?(audio|dub)?\\b|\\b(jap|jpn|japanese|japon[eé]s)\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Dub",
+       "negate": false,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 18,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "Latino without original audio",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "\\[LATINO\\]|\\blatino\\b|\\blat(am)?[ ._-]?(spa|esp)\\b|\\b(spa|esp)[ ._-]?lat(am)?\\b|(?<![a-z0-9])lat(am)?(?![a-z0-9])|-artdeco\\b|[\\[-]a&c\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Latino",
+       "negate": false,
+       "required": true
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "\\b(multi|dual)(?![ ._-]?subs?\\b)[ ._-]?(audio|dub)?\\b|\\b(jap|jpn|japanese|japon[eé]s)\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "No dub",
+       "negate": true,
+       "required": true
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "\\[SPANISH\\]|castellano"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Not tagged Castellano",
+       "negate": true,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 19,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "Anime foreign dub",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "(?<!sub[ ._-])(?<!subs[ ._-])\\b(ita|italian[oa]?|ger|german|deu|deutsch|fre|french|truefrench|vff?|rus|russian)\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Foreign language",
+       "negate": false,
+       "required": true
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "\\b(multi|dual)(?![ ._-]?subs?\\b)[ ._-]?(audio|dub)?\\b|\\b(jap|jpn|japanese|japon[eé]s)\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "No original audio",
+       "negate": true,
+       "required": true
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "multi(ple)?[ ._-]?sub(title)?s?|\\bmsubs\\b|erai-raws"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "Not multi-subs",
+       "negate": true,
+       "required": true
+      },
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "castellano|\\[SPANISH\\]|\\bES[ ./-]LAT\\b|(?<!sub[ ._-])(?<!subs[ ._-])\\b(esp|spa|spanish)\\b"
+        }
+       ],
+       "implementation": "ReleaseTitleSpecification",
+       "name": "No Spanish dub",
+       "negate": true,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 20,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "Proven group (Spanish)",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "^(?!)$"
+        }
+       ],
+       "implementation": "ReleaseGroupSpecification",
+       "name": "Release group",
+       "negate": false,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 21,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "Problem group (Spanish)",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "^(?!)$"
+        }
+       ],
+       "implementation": "ReleaseGroupSpecification",
+       "name": "Release group",
+       "negate": false,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 22,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "Proven group (anime)",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "^(?!)$"
+        }
+       ],
+       "implementation": "ReleaseGroupSpecification",
+       "name": "Release group",
+       "negate": false,
+       "required": true
+      }
+     ]
+    },
+    {
+     "id": 23,
+     "includeCustomFormatWhenRenaming": false,
+     "name": "Problem group (anime)",
+     "specifications": [
+      {
+       "fields": [
+        {
+         "name": "value",
+         "value": "^(?!)$"
+        }
+       ],
+       "implementation": "ReleaseGroupSpecification",
+       "name": "Release group",
+       "negate": false,
+       "required": true
+      }
+     ]
+    }
+   ],
+   "downloadclient": [
+    {
+     "enable": true,
+     "fields": [],
+     "id": 1,
+     "implementation": "QBittorrent",
+     "name": "Decypharr",
+     "priority": 1,
+     "protocol": "torrent",
+     "removeCompletedDownloads": true,
+     "removeFailedDownloads": true
+    }
+   ],
+   "notification": [
+    {
+     "fields": [],
+     "id": 1,
+     "implementation": "MediaBrowser",
+     "name": "Jellyfin",
+     "tags": []
+    }
+   ],
+   "qualityprofile": [
+    {
+     "cutoff": 1000,
+     "cutoffFormatScore": 1370,
+     "formatItems": [
+      {
+       "format": 1,
+       "score": 1000
+      },
+      {
+       "format": 2,
+       "score": 200
+      },
+      {
+       "format": 3,
+       "score": -500
+      },
+      {
+       "format": 4,
+       "score": -10000
+      },
+      {
+       "format": 5,
+       "score": -10000
+      },
+      {
+       "format": 6,
+       "score": -10000
+      },
+      {
+       "format": 7,
+       "score": -10000
+      },
+      {
+       "format": 8,
+       "score": 20
+      },
+      {
+       "format": 9,
+       "score": 100
+      },
+      {
+       "format": 10,
+       "score": 50
+      },
+      {
+       "format": 11,
+       "score": -500
+      },
+      {
+       "format": 12,
+       "score": -500
+      },
+      {
+       "format": 13,
+       "score": -500
+      },
+      {
+       "format": 14,
+       "score": 0
+      },
+      {
+       "format": 15,
+       "score": 0
+      },
+      {
+       "format": 16,
+       "score": 0
+      },
+      {
+       "format": 17,
+       "score": 0
+      },
+      {
+       "format": 18,
+       "score": 0
+      },
+      {
+       "format": 19,
+       "score": 0
+      },
+      {
+       "format": 20,
+       "score": 50
+      },
+      {
+       "format": 21,
+       "score": -50
+      },
+      {
+       "format": 22,
+       "score": 0
+      },
+      {
+       "format": 23,
+       "score": 0
+      }
+     ],
+     "id": 1,
+     "items": [
+      {
+       "allowed": false,
+       "quality": {
+        "id": 22,
+        "name": "Raw-HD"
+       }
+      },
+      {
+       "allowed": true,
+       "id": 1000,
+       "items": [
+        {
+         "allowed": true,
+         "quality": {
+          "id": 0,
+          "name": "HDTV-720p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 1,
+          "name": "WEBRip-720p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 2,
+          "name": "WEBDL-720p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 3,
+          "name": "Bluray-720p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 4,
+          "name": "HDTV-1080p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 5,
+          "name": "WEBRip-1080p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 6,
+          "name": "WEBDL-1080p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 7,
+          "name": "Bluray-1080p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 8,
+          "name": "Remux-1080p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 9,
+          "name": "Bluray-1080p Remux"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 10,
+          "name": "HDTV-2160p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 11,
+          "name": "WEBRip-2160p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 12,
+          "name": "WEBDL-2160p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 13,
+          "name": "Bluray-2160p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 14,
+          "name": "Remux-2160p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 15,
+          "name": "Bluray-2160p Remux"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 16,
+          "name": "SDTV"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 17,
+          "name": "DVD"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 18,
+          "name": "WEBDL-480p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 19,
+          "name": "WEBRip-480p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 20,
+          "name": "Bluray-480p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 21,
+          "name": "Bluray-576p"
+         }
+        }
+       ],
+       "name": "Accepted"
+      }
+     ],
+     "minFormatScore": -100,
+     "minUpgradeFormatScore": 1,
+     "name": "ES - 1080p + 4K",
+     "upgradeAllowed": true
+    },
+    {
+     "cutoff": 1000,
+     "cutoffFormatScore": 760,
+     "formatItems": [
+      {
+       "format": 1,
+       "score": 0
+      },
+      {
+       "format": 2,
+       "score": 0
+      },
+      {
+       "format": 3,
+       "score": 0
+      },
+      {
+       "format": 4,
+       "score": 0
+      },
+      {
+       "format": 5,
+       "score": -10000
+      },
+      {
+       "format": 6,
+       "score": 0
+      },
+      {
+       "format": 7,
+       "score": 0
+      },
+      {
+       "format": 8,
+       "score": 0
+      },
+      {
+       "format": 9,
+       "score": 10
+      },
+      {
+       "format": 10,
+       "score": 0
+      },
+      {
+       "format": 11,
+       "score": 0
+      },
+      {
+       "format": 12,
+       "score": 0
+      },
+      {
+       "format": 13,
+       "score": 0
+      },
+      {
+       "format": 14,
+       "score": 100
+      },
+      {
+       "format": 15,
+       "score": 150
+      },
+      {
+       "format": 16,
+       "score": 300
+      },
+      {
+       "format": 17,
+       "score": 150
+      },
+      {
+       "format": 18,
+       "score": -10000
+      },
+      {
+       "format": 19,
+       "score": -10000
+      },
+      {
+       "format": 20,
+       "score": 0
+      },
+      {
+       "format": 21,
+       "score": 0
+      },
+      {
+       "format": 22,
+       "score": 50
+      },
+      {
+       "format": 23,
+       "score": -50
+      }
+     ],
+     "id": 2,
+     "items": [
+      {
+       "allowed": false,
+       "quality": {
+        "id": 14,
+        "name": "Remux-2160p"
+       }
+      },
+      {
+       "allowed": false,
+       "quality": {
+        "id": 15,
+        "name": "Bluray-2160p Remux"
+       }
+      },
+      {
+       "allowed": false,
+       "quality": {
+        "id": 16,
+        "name": "SDTV"
+       }
+      },
+      {
+       "allowed": false,
+       "quality": {
+        "id": 17,
+        "name": "DVD"
+       }
+      },
+      {
+       "allowed": false,
+       "quality": {
+        "id": 18,
+        "name": "WEBDL-480p"
+       }
+      },
+      {
+       "allowed": false,
+       "quality": {
+        "id": 19,
+        "name": "WEBRip-480p"
+       }
+      },
+      {
+       "allowed": false,
+       "quality": {
+        "id": 20,
+        "name": "Bluray-480p"
+       }
+      },
+      {
+       "allowed": false,
+       "quality": {
+        "id": 21,
+        "name": "Bluray-576p"
+       }
+      },
+      {
+       "allowed": false,
+       "quality": {
+        "id": 22,
+        "name": "Raw-HD"
+       }
+      },
+      {
+       "allowed": true,
+       "id": 1000,
+       "items": [
+        {
+         "allowed": true,
+         "quality": {
+          "id": 0,
+          "name": "HDTV-720p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 1,
+          "name": "WEBRip-720p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 2,
+          "name": "WEBDL-720p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 3,
+          "name": "Bluray-720p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 4,
+          "name": "HDTV-1080p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 5,
+          "name": "WEBRip-1080p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 6,
+          "name": "WEBDL-1080p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 7,
+          "name": "Bluray-1080p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 8,
+          "name": "Remux-1080p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 9,
+          "name": "Bluray-1080p Remux"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 10,
+          "name": "HDTV-2160p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 11,
+          "name": "WEBRip-2160p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 12,
+          "name": "WEBDL-2160p"
+         }
+        },
+        {
+         "allowed": true,
+         "quality": {
+          "id": 13,
+          "name": "Bluray-2160p"
+         }
+        }
+       ],
+       "name": "Accepted"
+      }
+     ],
+     "minFormatScore": -100,
+     "minUpgradeFormatScore": 1,
+     "name": "Anime - original audio",
+     "upgradeAllowed": true
+    }
+   ],
+   "rootfolder": [
+    {
+     "id": 1,
+     "path": "/lib/series"
+    },
+    {
+     "id": 2,
+     "path": "/lib/anime"
+    },
+    {
+     "id": 3,
+     "path": "/media/series"
+    },
+    {
+     "id": 4,
+     "path": "/media/anime"
+    }
+   ],
+   "tag": [
+    {
+     "id": 1,
+     "label": "anime"
+    }
+   ]
+  }
+ },
+ "torznab_torrentio": {
+  "lookups": [
+   "http://seerr:5055/api/v1/movie/1399?language=es",
+   "http://seerr:5055/api/v1/tv/1399?language=es",
+   "https://v3-cinemeta.strem.io/meta/movie/tt0944947.json",
+   "https://v3-cinemeta.strem.io/meta/series/tt0944947.json"
+  ],
+  "names": {
+   "movie": [
+    "gameofthrones",
+    "juegodetronos"
+   ],
+   "series": [
+    "gameofthrones",
+    "juegodetronos"
+   ]
+  },
+  "options": "language=spanish|sort=qualitysize|qualityfilter=scr,cam",
+  "results": {
+   "aiostreams episode": [
+    [
+     "Movie.2021.1080p.WEB-DL.mkv [SPANISH] [CASTELLANO]",
+     []
+    ],
+    [
+     "Movie.2021.2160p.WEB-DL.mkv [LATINO]",
+     []
+    ],
+    [
+     "Black.Mirror.S07E01.1080p.NF.WEB-DL.mkv [SPANISH] [SpaUnverified]",
+     []
+    ],
+    [
+     "Movie.2021.720p.BluRay.mkv [SPANISH] [LATINO] [CASTELLANO]",
+     []
+    ],
+    [
+     "Frieren.S01E01.1080p.CR.WEB-DL.Multi-Subs.mkv [SubsES]",
+     []
+    ],
+    [
+     "Movie.2021.1080p.BluRay.x264.mkv",
+     []
+    ],
+    [
+     "Movie.2021.1080p.Dual-Lat.mkv [LATINO]",
+     []
+    ],
+    [
+     "Movie.2021.1080p.SPANISH.WEB.mkv [SPANISH]",
+     []
+    ],
+    [
+     "Film.2021.FRENCH.1080p.WEB.mkv",
+     []
+    ]
+   ],
+   "aiostreams film": [
+    [
+     "Movie.2021.1080p.WEB-DL.mkv [SPANISH] [CASTELLANO]",
+     []
+    ],
+    [
+     "Movie.2021.2160p.WEB-DL.mkv [LATINO]",
+     []
+    ],
+    [
+     "Black.Mirror.S07E01.1080p.NF.WEB-DL.mkv [SPANISH] [SpaUnverified]",
+     []
+    ],
+    [
+     "Movie.2021.720p.BluRay.mkv [SPANISH] [LATINO] [CASTELLANO]",
+     []
+    ],
+    [
+     "Frieren.S01E01.1080p.CR.WEB-DL.Multi-Subs.mkv [SubsES]",
+     []
+    ],
+    [
+     "Movie.2021.1080p.BluRay.x264.mkv",
+     []
+    ],
+    [
+     "Movie.2021.1080p.Dual-Lat.mkv [LATINO]",
+     []
+    ],
+    [
+     "Movie.2021.1080p.SPANISH.WEB.mkv [SPANISH]",
+     []
+    ],
+    [
+     "Film.2021.FRENCH.1080p.WEB.mkv",
+     []
+    ]
+   ],
+   "aiostreams season": [
+    [
+     "Movie.2021.1080p.WEB-DL.mkv [SPANISH] [CASTELLANO]",
+     []
+    ],
+    [
+     "Movie.2021.2160p.WEB-DL.mkv [LATINO]",
+     []
+    ],
+    [
+     "Black.Mirror.S07E01.1080p.NF.WEB-DL.mkv [SPANISH] [SpaUnverified]",
+     []
+    ],
+    [
+     "Movie.2021.720p.BluRay.mkv [SPANISH] [LATINO] [CASTELLANO]",
+     []
+    ],
+    [
+     "Frieren.S01E01.1080p.CR.WEB-DL.Multi-Subs.mkv [SubsES]",
+     []
+    ],
+    [
+     "Movie.2021.1080p.BluRay.x264.mkv",
+     []
+    ],
+    [
+     "Movie.2021.1080p.Dual-Lat.mkv [LATINO]",
+     []
+    ],
+    [
+     "Movie.2021.1080p.SPANISH.WEB.mkv [SPANISH]",
+     []
+    ],
+    [
+     "Film.2021.FRENCH.1080p.WEB.mkv",
+     []
+    ]
+   ],
+   "torrentio episode": [
+    [
+     "Piratas del Caribe En el fin del mundo [4Kremux 2160p][AC3 5.1 Castellano] [SPANISH]",
+     []
+    ],
+    [
+     "Movie 2160p [SPANISH]",
+     []
+    ],
+    [
+     "Black Mirror [HDTV 1080p][Cap.703] [SPANISH]",
+     []
+    ],
+    [
+     "Game of Thrones S01E01-E10 [HDTV 720p][AC3 5.1 Castellano] [SPANISH]",
+     [
+      [
+       "imdb",
+       "0944947"
+      ],
+      [
+       "tvdbid",
+       "121361"
+      ]
+     ]
+    ],
+    [
+     "Movie.2019.1080p.WEB-DL.LATINO [LATINO]",
+     []
+    ],
+    [
+     "South.Park.S01-S09.1080p.WEB-DL.LAT.ENG [LATINO]",
+     []
+    ],
+    [
+     "The Office US S09E12 Customer Loyalty 1080p AMZN WEB-DL DDP5 1",
+     []
+    ],
+    [
+     "Show.S01E01.1080p.WEB-DL.DUAL [SPANISH]",
+     []
+    ],
+    [
+     "Naruto.S01E01.1080p.DUAL.Dublado-OLYMPUS",
+     []
+    ],
+    [
+     "Movie.2020.MULTi.1080p.BluRay",
+     []
+    ],
+    [
+     "Dark.S01E01.GERMAN.1080p.WEB.x264",
+     []
+    ],
+    [
+     "Game.of.Thrones.S01E01.1080p.BluRay.x265",
+     [
+      [
+       "imdb",
+       "0944947"
+      ],
+      [
+       "tvdbid",
+       "121361"
+      ]
+     ]
+    ],
+    [
+     "Juego de tronos S01E01 1080p Castellano [SPANISH]",
+     [
+      [
+       "imdb",
+       "0944947"
+      ],
+      [
+       "tvdbid",
+       "121361"
+      ]
+     ]
+    ]
+   ],
+   "torrentio film": [
+    [
+     "Piratas del Caribe En el fin del mundo [4Kremux 2160p][AC3 5.1 Castellano] [SPANISH]",
+     []
+    ],
+    [
+     "Movie 2160p [SPANISH]",
+     []
+    ],
+    [
+     "Black Mirror [HDTV 1080p][Cap.703] [SPANISH]",
+     []
+    ],
+    [
+     "Juego De Tronos - Temporada 1 [HDTV 720p][Cap.101_110][AC3 5.1 Castellano] [SPANISH]",
+     [
+      [
+       "imdb",
+       "0944947"
+      ]
+     ]
+    ],
+    [
+     "Movie.2019.1080p.WEB-DL.LATINO [LATINO]",
+     []
+    ],
+    [
+     "South.Park.S01-S09.1080p.WEB-DL.LAT.ENG [LATINO]",
+     []
+    ],
+    [
+     "The Office US S09E12 Customer Loyalty 1080p AMZN WEB-DL DDP5 1",
+     []
+    ],
+    [
+     "Show.S01E01.1080p.WEB-DL.DUAL [SPANISH]",
+     []
+    ],
+    [
+     "Naruto.S01E01.1080p.DUAL.Dublado-OLYMPUS",
+     []
+    ],
+    [
+     "Movie.2020.MULTi.1080p.BluRay",
+     []
+    ],
+    [
+     "Dark.S01E01.GERMAN.1080p.WEB.x264",
+     []
+    ],
+    [
+     "Game.of.Thrones.S01E01.1080p.BluRay.x265",
+     [
+      [
+       "imdb",
+       "0944947"
+      ]
+     ]
+    ],
+    [
+     "Juego de tronos S01E01 1080p Castellano [SPANISH]",
+     [
+      [
+       "imdb",
+       "0944947"
+      ]
+     ]
+    ]
+   ],
+   "torrentio season": [
+    [
+     "Piratas del Caribe En el fin del mundo [4Kremux 2160p][AC3 5.1 Castellano] [SPANISH]",
+     []
+    ],
+    [
+     "Movie 2160p [SPANISH]",
+     []
+    ],
+    [
+     "Black Mirror [HDTV 1080p][Cap.703] [SPANISH]",
+     []
+    ],
+    [
+     "Game of Thrones S01E01-E10 [HDTV 720p][AC3 5.1 Castellano] [SPANISH]",
+     [
+      [
+       "imdb",
+       "0944947"
+      ],
+      [
+       "tvdbid",
+       "121361"
+      ]
+     ]
+    ],
+    [
+     "Movie.2019.1080p.WEB-DL.LATINO [LATINO]",
+     []
+    ],
+    [
+     "South.Park.S01-S09.1080p.WEB-DL.LAT.ENG [LATINO]",
+     []
+    ],
+    [
+     "The Office US S09E12 Customer Loyalty 1080p AMZN WEB-DL DDP5 1",
+     []
+    ],
+    [
+     "Show.S01E01.1080p.WEB-DL.DUAL [SPANISH]",
+     []
+    ],
+    [
+     "Naruto.S01E01.1080p.DUAL.Dublado-OLYMPUS",
+     []
+    ],
+    [
+     "Movie.2020.MULTi.1080p.BluRay",
+     []
+    ],
+    [
+     "Dark.S01E01.GERMAN.1080p.WEB.x264",
+     []
+    ],
+    [
+     "Game.of.Thrones.S01E01.1080p.BluRay.x265",
+     [
+      [
+       "imdb",
+       "0944947"
+      ],
+      [
+       "tvdbid",
+       "121361"
+      ]
+     ]
+    ],
+    [
+     "Juego de tronos S01E01 1080p Castellano [SPANISH]",
+     [
+      [
+       "imdb",
+       "0944947"
+      ],
+      [
+       "tvdbid",
+       "121361"
+      ]
+     ]
+    ]
+   ],
+   "torrentio_anime episode": [
+    [
+     "Piratas del Caribe En el fin del mundo [4Kremux 2160p][AC3 5.1 Castellano] [SPANISH]",
+     []
+    ],
+    [
+     "Movie 2160p",
+     []
+    ],
+    [
+     "Black Mirror [HDTV 1080p][Cap.703] [SPANISH]",
+     []
+    ],
+    [
+     "Game of Thrones S01E01-E10 [HDTV 720p][AC3 5.1 Castellano] [SPANISH]",
+     [
+      [
+       "imdb",
+       "0944947"
+      ],
+      [
+       "tvdbid",
+       "121361"
+      ]
+     ]
+    ],
+    [
+     "Movie.2019.1080p.WEB-DL.LATINO [LATINO]",
+     []
+    ],
+    [
+     "South.Park.S01-S09.1080p.WEB-DL.LAT.ENG [LATINO]",
+     []
+    ],
+    [
+     "The Office US S09E12 Customer Loyalty 1080p AMZN WEB-DL DDP5 1",
+     []
+    ],
+    [
+     "Show.S01E01.1080p.WEB-DL.DUAL",
+     []
+    ],
+    [
+     "Naruto.S01E01.1080p.DUAL.Dublado-OLYMPUS",
+     []
+    ],
+    [
+     "Movie.2020.MULTi.1080p.BluRay",
+     []
+    ],
+    [
+     "Dark.S01E01.GERMAN.1080p.WEB.x264",
+     []
+    ],
+    [
+     "Game.of.Thrones.S01E01.1080p.BluRay.x265",
+     [
+      [
+       "imdb",
+       "0944947"
+      ],
+      [
+       "tvdbid",
+       "121361"
+      ]
+     ]
+    ],
+    [
+     "Juego de tronos S01E01 1080p Castellano [SPANISH]",
+     [
+      [
+       "imdb",
+       "0944947"
+      ],
+      [
+       "tvdbid",
+       "121361"
+      ]
+     ]
+    ]
+   ],
+   "torrentio_anime film": [
+    [
+     "Piratas del Caribe En el fin del mundo [4Kremux 2160p][AC3 5.1 Castellano] [SPANISH]",
+     []
+    ],
+    [
+     "Movie 2160p",
+     []
+    ],
+    [
+     "Black Mirror [HDTV 1080p][Cap.703] [SPANISH]",
+     []
+    ],
+    [
+     "Juego De Tronos - Temporada 1 [HDTV 720p][Cap.101_110][AC3 5.1 Castellano] [SPANISH]",
+     [
+      [
+       "imdb",
+       "0944947"
+      ]
+     ]
+    ],
+    [
+     "Movie.2019.1080p.WEB-DL.LATINO [LATINO]",
+     []
+    ],
+    [
+     "South.Park.S01-S09.1080p.WEB-DL.LAT.ENG [LATINO]",
+     []
+    ],
+    [
+     "The Office US S09E12 Customer Loyalty 1080p AMZN WEB-DL DDP5 1",
+     []
+    ],
+    [
+     "Show.S01E01.1080p.WEB-DL.DUAL",
+     []
+    ],
+    [
+     "Naruto.S01E01.1080p.DUAL.Dublado-OLYMPUS",
+     []
+    ],
+    [
+     "Movie.2020.MULTi.1080p.BluRay",
+     []
+    ],
+    [
+     "Dark.S01E01.GERMAN.1080p.WEB.x264",
+     []
+    ],
+    [
+     "Game.of.Thrones.S01E01.1080p.BluRay.x265",
+     [
+      [
+       "imdb",
+       "0944947"
+      ]
+     ]
+    ],
+    [
+     "Juego de tronos S01E01 1080p Castellano [SPANISH]",
+     [
+      [
+       "imdb",
+       "0944947"
+      ]
+     ]
+    ]
+   ],
+   "torrentio_anime season": [
+    [
+     "Piratas del Caribe En el fin del mundo [4Kremux 2160p][AC3 5.1 Castellano] [SPANISH]",
+     []
+    ],
+    [
+     "Movie 2160p",
+     []
+    ],
+    [
+     "Black Mirror [HDTV 1080p][Cap.703] [SPANISH]",
+     []
+    ],
+    [
+     "Game of Thrones S01E01-E10 [HDTV 720p][AC3 5.1 Castellano] [SPANISH]",
+     [
+      [
+       "imdb",
+       "0944947"
+      ],
+      [
+       "tvdbid",
+       "121361"
+      ]
+     ]
+    ],
+    [
+     "Movie.2019.1080p.WEB-DL.LATINO [LATINO]",
+     []
+    ],
+    [
+     "South.Park.S01-S09.1080p.WEB-DL.LAT.ENG [LATINO]",
+     []
+    ],
+    [
+     "The Office US S09E12 Customer Loyalty 1080p AMZN WEB-DL DDP5 1",
+     []
+    ],
+    [
+     "Show.S01E01.1080p.WEB-DL.DUAL",
+     []
+    ],
+    [
+     "Naruto.S01E01.1080p.DUAL.Dublado-OLYMPUS",
+     []
+    ],
+    [
+     "Movie.2020.MULTi.1080p.BluRay",
+     []
+    ],
+    [
+     "Dark.S01E01.GERMAN.1080p.WEB.x264",
+     []
+    ],
+    [
+     "Game.of.Thrones.S01E01.1080p.BluRay.x265",
+     [
+      [
+       "imdb",
+       "0944947"
+      ],
+      [
+       "tvdbid",
+       "121361"
+      ]
+     ]
+    ],
+    [
+     "Juego de tronos S01E01 1080p Castellano [SPANISH]",
+     [
+      [
+       "imdb",
+       "0944947"
+      ],
+      [
+       "tvdbid",
+       "121361"
+      ]
+     ]
+    ]
+   ],
+   "torrentio_film episode": [
+    [
+     "Piratas del Caribe En el fin del mundo (2007) [4Kremux 2160p][AC3 5.1 Castellano] [SPANISH]",
+     []
+    ],
+    [
+     "Movie (2007) 2160p [SPANISH]",
+     []
+    ],
+    [
+     "Black Mirror (2007) [HDTV 1080p][Cap.703] [SPANISH]",
+     []
+    ],
+    [
+     "Game of Thrones S01E01-E10 (2007) [HDTV 720p][AC3 5.1 Castellano] [SPANISH]",
+     [
+      [
+       "imdb",
+       "0944947"
+      ],
+      [
+       "tvdbid",
+       "121361"
+      ]
+     ]
+    ],
+    [
+     "Movie.2019.1080p.WEB-DL.LATINO [LATINO]",
+     []
+    ],
+    [
+     "South.Park.S01-S09 (2007) 1080p.WEB-DL.LAT.ENG [LATINO]",
+     []
+    ],
+    [
+     "The Office US S09E12 Customer Loyalty (2007) 1080p AMZN WEB-DL DDP5 1",
+     []
+    ],
+    [
+     "Show.S01E01 (2007) 1080p.WEB-DL.DUAL [SPANISH]",
+     []
+    ],
+    [
+     "Naruto.S01E01 (2007) 1080p.DUAL.Dublado-OLYMPUS",
+     []
+    ],
+    [
+     "Movie.2020.MULTi.1080p.BluRay",
+     []
+    ],
+    [
+     "Dark.S01E01.GERMAN (2007) 1080p.WEB.x264",
+     []
+    ],
+    [
+     "Game.of.Thrones.S01E01 (2007) 1080p.BluRay.x265",
+     [
+      [
+       "imdb",
+       "0944947"
+      ],
+      [
+       "tvdbid",
+       "121361"
+      ]
+     ]
+    ],
+    [
+     "Juego de tronos S01E01 (2007) 1080p Castellano [SPANISH]",
+     [
+      [
+       "imdb",
+       "0944947"
+      ],
+      [
+       "tvdbid",
+       "121361"
+      ]
+     ]
+    ]
+   ],
+   "torrentio_film film": [
+    [
+     "Piratas del Caribe En el fin del mundo (2007) [4Kremux 2160p][AC3 5.1 Castellano] [SPANISH]",
+     []
+    ],
+    [
+     "Movie (2007) 2160p [SPANISH]",
+     []
+    ],
+    [
+     "Black Mirror (2007) [HDTV 1080p][Cap.703] [SPANISH]",
+     []
+    ],
+    [
+     "Juego De Tronos - Temporada 1 (2007) [HDTV 720p][Cap.101_110][AC3 5.1 Castellano] [SPANISH]",
+     [
+      [
+       "imdb",
+       "0944947"
+      ]
+     ]
+    ],
+    [
+     "Movie.2019.1080p.WEB-DL.LATINO [LATINO]",
+     []
+    ],
+    [
+     "South.Park.S01-S09 (2007) 1080p.WEB-DL.LAT.ENG [LATINO]",
+     []
+    ],
+    [
+     "The Office US S09E12 Customer Loyalty (2007) 1080p AMZN WEB-DL DDP5 1",
+     []
+    ],
+    [
+     "Show.S01E01 (2007) 1080p.WEB-DL.DUAL [SPANISH]",
+     []
+    ],
+    [
+     "Naruto.S01E01 (2007) 1080p.DUAL.Dublado-OLYMPUS",
+     []
+    ],
+    [
+     "Movie.2020.MULTi.1080p.BluRay",
+     []
+    ],
+    [
+     "Dark.S01E01.GERMAN (2007) 1080p.WEB.x264",
+     []
+    ],
+    [
+     "Game.of.Thrones.S01E01 (2007) 1080p.BluRay.x265",
+     [
+      [
+       "imdb",
+       "0944947"
+      ]
+     ]
+    ],
+    [
+     "Juego de tronos S01E01 (2007) 1080p Castellano [SPANISH]",
+     [
+      [
+       "imdb",
+       "0944947"
+      ]
+     ]
+    ]
+   ],
+   "torrentio_film season": [
+    [
+     "Piratas del Caribe En el fin del mundo (2007) [4Kremux 2160p][AC3 5.1 Castellano] [SPANISH]",
+     []
+    ],
+    [
+     "Movie (2007) 2160p [SPANISH]",
+     []
+    ],
+    [
+     "Black Mirror (2007) [HDTV 1080p][Cap.703] [SPANISH]",
+     []
+    ],
+    [
+     "Game of Thrones S01E01-E10 (2007) [HDTV 720p][AC3 5.1 Castellano] [SPANISH]",
+     [
+      [
+       "imdb",
+       "0944947"
+      ],
+      [
+       "tvdbid",
+       "121361"
+      ]
+     ]
+    ],
+    [
+     "Movie.2019.1080p.WEB-DL.LATINO [LATINO]",
+     []
+    ],
+    [
+     "South.Park.S01-S09 (2007) 1080p.WEB-DL.LAT.ENG [LATINO]",
+     []
+    ],
+    [
+     "The Office US S09E12 Customer Loyalty (2007) 1080p AMZN WEB-DL DDP5 1",
+     []
+    ],
+    [
+     "Show.S01E01 (2007) 1080p.WEB-DL.DUAL [SPANISH]",
+     []
+    ],
+    [
+     "Naruto.S01E01 (2007) 1080p.DUAL.Dublado-OLYMPUS",
+     []
+    ],
+    [
+     "Movie.2020.MULTi.1080p.BluRay",
+     []
+    ],
+    [
+     "Dark.S01E01.GERMAN (2007) 1080p.WEB.x264",
+     []
+    ],
+    [
+     "Game.of.Thrones.S01E01 (2007) 1080p.BluRay.x265",
+     [
+      [
+       "imdb",
+       "0944947"
+      ],
+      [
+       "tvdbid",
+       "121361"
+      ]
+     ]
+    ],
+    [
+     "Juego de tronos S01E01 (2007) 1080p Castellano [SPANISH]",
+     [
+      [
+       "imdb",
+       "0944947"
+      ],
+      [
+       "tvdbid",
+       "121361"
+      ]
+     ]
+    ]
+   ]
+  },
+  "torrentio_url": "https://torrentio.strem.fun/language=spanish|sort=qualitysize|qualityfilter=scr,cam/stream/series/tt0944947:1:1.json"
+ }
+}
