@@ -1,4 +1,4 @@
-"""The agents module: one memory for the AI assistants (Claude Code, Codex, OpenCode) on every
+"""The agents module: one memory for the AI assistants (Claude Code, Codex, OpenCode, Antigravity) on every
 computer and on the server.
 
 The memory is a folder in File sync (Syncthing): the server keeps it, with a year of old versions,
@@ -6,12 +6,12 @@ and each computer that joins gets a synced copy, always reachable at ~/.local/sh
 Each assistant is set up only where it has run before, so none gets a folder it doesn't use.
 Claude Code is pointed at it through its user settings: autoMemoryDirectory for the notes it writes,
 and ~/.claude/CLAUDE.md and ~/.claude/rules as links into it, the same for each other account's
-~/.claude-<name>. Codex and OpenCode read the same
+~/.claude-<name>. Codex, OpenCode and Google's Antigravity read the same
 CLAUDE.md as their AGENTS.md, and a block in it tells assistants without a memory of their own to
 read and write the notes there. The shared skills (skills/) are linked into ~/.claude/skills and,
-for Codex and OpenCode, ~/.agents/skills. Claude Code settings every machine shares (claude/) are
+for the other three, ~/.agents/skills. Claude Code settings every machine shares (claude/) are
 merged into each one's own. Things for later go to the to-do lists (Vikunja), an MCP server in
-all three. docs/cli.md, "agents".
+all but Antigravity. docs/cli.md, "agents".
 """
 import json
 import os
@@ -248,9 +248,16 @@ def opencode_dir(home, environ):
     return path if path.is_dir() else None
 
 
+def antigravity_dir(home):
+    """~/.gemini, where Antigravity (its CLI, app and editor) reads AGENTS.md, or None where it has never run.
+    Gemini CLI uses the folder too but not that file, so the folder alone doesn't count."""
+    return home / ".gemini" if any(home.glob(".gemini/antigravity*")) else None
+
+
 def installed(home, environ):
     """The names of the assistants on this computer: connect touches only these."""
-    found = (("Claude Code", claude_homes(home)), ("Codex", codex_dir(home, environ)), ("OpenCode", opencode_dir(home, environ)))
+    found = (("Claude Code", claude_homes(home)), ("Codex", codex_dir(home, environ)), ("OpenCode", opencode_dir(home, environ)),
+             ("Antigravity", antigravity_dir(home)))
     return [name for name, folder in found if folder]
 
 
@@ -326,10 +333,10 @@ def ensure_block(claude_md):
 
 
 def link_other_agents(folder, home, environ):
-    """Codex's and OpenCode's AGENTS.md → the shared CLAUDE.md, where each is installed. Returns
+    """Codex's, OpenCode's and Antigravity's AGENTS.md → the shared CLAUDE.md, where each is installed. Returns
     (what changed, files kept aside)."""
     done, aside, target = [], [], folder / "CLAUDE.md"
-    for own in filter(None, (codex_dir(home, environ), opencode_dir(home, environ))):
+    for own in filter(None, (codex_dir(home, environ), opencode_dir(home, environ), antigravity_dir(home))):
         local = own / "AGENTS.md"
         if local.exists() and local.resolve() == target.resolve():
             continue
@@ -344,12 +351,12 @@ def link_other_agents(folder, home, environ):
 
 def link_skills(folder, home, environ):
     """Each shared skill (skills/<name>/SKILL.md) linked into every Claude Code's skills and, where
-    Codex or OpenCode is installed, ~/.agents/skills (both read it). Links to skills that left the
+    another assistant is installed, ~/.agents/skills (all of them read it). Links to skills that left the
     shared folder go. Returns (what changed, own skills kept in place of a shared one)."""
     shared = (folder / "skills").resolve()
     skills = sorted(p for p in shared.iterdir() if (p / "SKILL.md").is_file()) if shared.is_dir() else []
     dirs = [Path(d.name) / "skills" for d, _ in claude_homes(home)]
-    if codex_dir(home, environ) or opencode_dir(home, environ):
+    if codex_dir(home, environ) or opencode_dir(home, environ) or antigravity_dir(home):
         dirs.append(Path(".agents/skills"))
     done, kept = [], []
     for rel in dirs:

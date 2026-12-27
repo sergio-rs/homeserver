@@ -2835,7 +2835,7 @@ def cmd_agents(args, ctx):
     aside, nxt = [], []
     assistants = memory.installed(home, os.environ)
     if not assistants:
-        nxt.append("I found no assistant on this computer (Claude Code, Codex or OpenCode): open yours once, then run this again")
+        nxt.append("I found no assistant on this computer (Claude Code, Codex, OpenCode or Antigravity): open yours once, then run this again")
     if dry:
         runner.act(f"point {', '.join(assistants) or 'no assistant'} at the memory, instructions, skills and settings in {folder}")
     else:
@@ -2843,9 +2843,9 @@ def cmd_agents(args, ctx):
         for one_dir, _ in memory.claude_homes(home):
             linked, kept = memory.link_claude(folder, one_dir)
             done, aside = done + linked, aside + kept
-        done += memory.ensure_block(folder / "CLAUDE.md")
         linked, kept = memory.link_other_agents(folder, home, os.environ)
         done, aside = done + linked, aside + kept
+        done += memory.ensure_block(folder / "CLAUDE.md")  # last: a first AGENTS.md of your own becomes the shared file
         linked, own = memory.link_skills(folder, home, os.environ)
         done += linked
         for one_dir, one_json in memory.claude_homes(home):
@@ -2969,7 +2969,7 @@ def parser():
     s.add_argument("--auto", choices=["on", "off"], help="whether the server updates itself (AUTO_UPDATE in .env)")
     s = add("changes", cmd_changes, "what the last updates changed, version by version")
     s.add_argument("--last", type=int, default=5, metavar="N", help="how many versions back (default 5)")
-    s = add("agents", cmd_agents, "one memory for your AI assistants (Claude Code, Codex, OpenCode): agents connect [SERVER] on each computer")
+    s = add("agents", cmd_agents, "one memory for your AI assistants (Claude Code, Codex, OpenCode, Antigravity): agents connect [SERVER] on each computer")
     s.add_argument("action", nargs="?", choices=["connect", "share", "pair"], default="connect")
     s.add_argument("server", nargs="?", help="connect: the server to join, by its tailnet name (as in ssh SERVER); "
                                              "leave it out on the server itself")

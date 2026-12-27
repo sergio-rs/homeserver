@@ -1229,8 +1229,8 @@ paired.
 
 ### Shared AI memory (`agents`)
 
-**What it is.** One memory, one `CLAUDE.md` and one set of rules for Claude Code, Codex and
-OpenCode on every computer and on the server. It is a folder in File sync,
+**What it is.** One memory, one `CLAUDE.md` and one set of rules for Claude Code, Codex,
+OpenCode and Antigravity on every computer and on the server. It is a folder in File sync,
 `APPDATA_DIR/syncthing/data/agents`, of which the server keeps a year of old versions. It
 requires File sync, and uses To-do lists when that is on.
 
