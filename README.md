@@ -15,7 +15,7 @@ $ ./homeserver init        # asks what you want, then sets it up
 $ ./homeserver up
 ```
 
-[See every app in pictures](docs/apps.md), [let a coding agent install it](#install-it-with-an-agent), or [set up your phone](docs/phone.md).
+[See the apps in pictures](docs/apps.md), [let a coding agent install it](#install-it-with-an-agent), or [set up your phone](docs/phone.md).
 
 ## How I use it
 
@@ -205,7 +205,7 @@ Each release is a signed tag on `main`, on a commit that CI has passed, with the
 | ![Home Assistant, two tabs in turn: a robot vacuum with its weekly plan, and an office with its air sensors and a radiator's thermostat](docs/images/home-assistant.gif) | ![Paperless-ngx with invented papers, three views in turn: the documents as a grid with their tags, a search that finds a word inside them, and one document open](docs/images/paperless.gif) |
 | **The home** (Home Assistant) | **Documents** (Paperless-ngx) |
 
-[docs/apps.md](docs/apps.md) shows every app, with what it does and where else you can open it.
+[docs/apps.md](docs/apps.md) shows most of the apps, with what each does and where else you can open it.
 
 ## How it fits together
 
@@ -239,7 +239,7 @@ This software automates tools that you choose and configure: indexers, debrid ac
 ## More
 
 - [docs/agents.md](docs/agents.md) is what a coding agent follows to install and run the server.
-- [docs/apps.md](docs/apps.md) shows every app in pictures.
+- [docs/apps.md](docs/apps.md) shows the apps in pictures.
 - [docs/cli.md](docs/cli.md) is the command reference, with the JSON output and the module file format.
 - [docs/runbook.md](docs/runbook.md) has the host setup, each module's details and troubleshooting, [what you can swap for something you already have](docs/runbook.md#use-what-you-already-have), and [how to uninstall](docs/runbook.md#uninstalling).
 - [docs/architecture.md](docs/architecture.md) explains how the parts work together, the security boundaries and the reasons for the design.
