@@ -1,7 +1,9 @@
 """The agents module (cli/agents.py): the shared memory folder, Syncthing pairing and Claude Code's settings."""
 import io
 import json
+import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -214,6 +216,30 @@ class OtherAgentsTests(unittest.TestCase):
         self.assertEqual(aside, [str(self.home / ".config/opencode/AGENTS.md.before-shared")])
         self.assertEqual(agents.link_other_agents(self.shared, self.home, {}), ([], []))
 
+    def test_antigravity_reads_the_shared_claude_md(self):
+        (self.shared / "CLAUDE.md").write_text("# shared\n")
+        (self.home / ".gemini").mkdir()  # Gemini CLI's folder too: Antigravity hasn't run yet
+        self.assertEqual((agents.installed(self.home, {}), agents.link_other_agents(self.shared, self.home, {})), ([], ([], [])))
+        (self.home / ".gemini/antigravity-cli").mkdir()
+        (self.home / ".gemini/AGENTS.md").write_text("# mine\n")
+        self.assertEqual(agents.installed(self.home, {}), ["Antigravity"])
+        done, aside = agents.link_other_agents(self.shared, self.home, {})
+        self.assertEqual(done, [f"~/.gemini/AGENTS.md → {self.shared / 'CLAUDE.md'}"])
+        self.assertEqual(aside, [str(self.home / ".gemini/AGENTS.md.before-shared")])
+        self.assertEqual((self.home / ".gemini/AGENTS.md").read_text(), "# shared\n")
+        (self.home / ".gemini/AGENTS.md").unlink()
+        (self.home / ".gemini/AGENTS.md").symlink_to(os.path.relpath(self.shared / "CLAUDE.md", self.home / ".gemini"))
+        self.assertEqual(agents.link_other_agents(self.shared, self.home, {}), ([], []))  # made by hand: left as it is
+
+    def test_a_first_connect_keeps_your_own_rules_and_the_memory_block(self):
+        (self.home / ".gemini/antigravity-cli").mkdir(parents=True)
+        (self.home / ".gemini/AGENTS.md").write_text("# mine\n")
+        cli = Path(__file__).resolve().parent.parent / "homeserver"
+        subprocess.run([sys.executable, str(cli), "agents", "connect", "--folder", str(self.shared), "--yes"], check=True,
+                       capture_output=True, stdin=subprocess.DEVNULL, env={"PATH": os.environ["PATH"], "HOME": str(self.home)})
+        text = (self.home / ".gemini/AGENTS.md").read_text()
+        self.assertTrue(text.startswith("# mine\n") and agents.BLOCK.strip() in text, text)
+
     def test_an_earlier_file_kept_aside_is_never_overwritten(self):
         (self.shared / "CLAUDE.md").write_text("# shared\n")
         (self.home / ".codex").mkdir()
@@ -292,10 +318,13 @@ class SkillLinkTests(unittest.TestCase):
         agents.add_mcp_everywhere(self.home, "t", "https://tasks", {})
         self.assertIn("vikunja", json.loads((second / ".claude.json").read_text())["mcpServers"])
 
-    def test_without_codex_or_opencode_only_claude_gets_them(self):
+    def test_without_another_assistant_only_claude_gets_them(self):
         agents.link_skills(self.shared, self.home, {})
         self.assertTrue((self.home / ".claude/skills/verify").is_symlink())
         self.assertFalse((self.home / ".agents").exists())
+        (self.home / ".gemini/antigravity-cli").mkdir(parents=True)
+        agents.link_skills(self.shared, self.home, {})
+        self.assertTrue((self.home / ".agents/skills/verify").is_symlink())
 
     def test_an_own_skill_with_the_same_name_is_kept(self):
         (self.home / ".claude/skills/verify").mkdir(parents=True)
