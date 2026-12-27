@@ -190,6 +190,8 @@ Follow docs/agents.md.
 
 The agent runs the commands, reads their JSON and fixes what `doctor` reports. It comes back to you for the few things that are yours: the Tailscale account and its key, an account with a debrid service if you want requests, your `sudo` password on a fresh machine, and your own passwords. Secrets are typed by you in your terminal and never pass through the agent. [docs/agents.md](docs/agents.md) is the guide it follows.
 
+The rules, skills and guardrails I give my own agents, and how I run them in T3 Code, are in [agent-setup](https://github.com/sergio-rs/agent-setup).
+
 ## Staying up to date
 
 New versions come out as releases, and each one has passed every check in CI. Once you say yes, the server installs them by itself. Every five minutes it looks for a new one, applies it, and goes back to the version before if an app doesn't start well. `init` asks whether you want this in a terminal. Otherwise `./homeserver update --auto on` turns it on, and `--auto off` turns it off again. `./homeserver update --check` shows what a new version changes, `./homeserver update` installs it now, and `./homeserver changes` lists what the last updates brought.
