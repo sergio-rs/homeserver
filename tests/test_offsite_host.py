@@ -59,6 +59,31 @@ class PruneTests(unittest.TestCase):
         self.assertTrue((self.dir / "command").exists())
 
 
+    def test_google_drive_takes_a_speed_and_a_login_that_is_never_an_argument(self):
+        for args in (("--cloud",), ("--cloud", "fast"), ("--cloud", "0")):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_script("setup", "pi@backup", *args, ok=False).returncode, 2)
+        self.run_script("setup", "pi@backup", "--cloud", "6")
+        self.assertIn(" 6 ", (self.dir / "command").read_text())
+        serve = next(line for line in (self.dir / "stdin").read_text().splitlines() if "rclone serve restic" in line and "command=" in line)
+        for flag in ("--append-only", "--private-repos", "--htpasswd $HTPASSWD", "--addr $ip:$port"):
+            self.assertIn(flag, serve)
+        login = subprocess.run(["bash", str(SCRIPT), "cloud-login", "pi@backup"], input="an-id.apps\nthe-secret\n", text=True,
+                               capture_output=True, env={**os.environ, "OFFSITE_SSH": str(self.dir / "ssh"), "LOG": str(self.dir)})
+        self.assertEqual(login.returncode, 0, login.stderr)
+        self.assertIn("53682:127.0.0.1:53682", (self.dir / "command").read_text())
+        self.assertNotIn("the-secret", (self.dir / "command").read_text())
+        script = (self.dir / "stdin").read_text()
+        self.assertIn("secret=the-secret", script)
+        for step in ("scope = drive.file", "rclone config reconnect cloud:"):
+            self.assertIn(step, script)
+        for bad in ("an-id\n$(reboot)\n", "\n\n"):  # it becomes part of a script there
+            with self.subTest(bad=bad):
+                r = subprocess.run(["bash", str(SCRIPT), "cloud-login", "pi@backup"], input=bad, text=True, capture_output=True,
+                                   env={**os.environ, "OFFSITE_SSH": str(self.dir / "ssh"), "LOG": str(self.dir)})
+                self.assertEqual(r.returncode, 2)
+
+
 class RulesTests(unittest.TestCase):
     NOW = datetime.datetime(2027, 1, 20, 12, tzinfo=datetime.timezone.utc)
 

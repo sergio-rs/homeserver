@@ -95,7 +95,7 @@ def problems(env, now=None, api=backrest, found=None):
     age = ntfy['duration'](found['age'])
     if found['stale']:
         return [('warn', f"Offsite copy: the last one finished {age} ago (the limit is {ntfy['duration'](max_age(env))})",
-                 "is the other machine on, its disk plugged in, and reachable? Backrest's page shows the plan's error")]
+                 "is the other machine on and reachable, with its disk plugged in or its cloud account working? Backrest's page shows the plan's error")]
     return [('info', f"Offsite copy: the last one finished {age} ago", '')]
 
 
@@ -114,7 +114,7 @@ def watch_plan(found, state, now, limit):
             what = f"The newest offsite copy finished {ntfy['duration'](found['age'])} ago."
         alerts.append(ntfy['message'](
             'The offsite backup is behind', what + ' The backups at home still run. Is the other machine on, with its '
-            "disk plugged in? ./homeserver doctor says more, and Backrest's page shows the plan's error.", 4,
+            "disk plugged in or its cloud account working? ./homeserver doctor says more, and Backrest's page shows the plan's error.", 4,
             tags=['floppy_disk'], sequence='offsite-backup'))
     elif not late and state.get('alerted'):
         alerts.append(ntfy['message']('The offsite backup works again', 'A new copy reached the other machine.', 2,

@@ -1624,7 +1624,9 @@ your repositories hold now, since nothing is deleted there between two prunes.
    the system disk. It prints the repository's address. Safe to run again.
 2. **The tailnet policy.** The server needs that one port and must have nothing else there, SSH
    least of all: someone on the server who can SSH into the other computer can delete the disk
-   whatever rest-server refuses. Tag the other computer (`tag:offsite`, owner `autogroup:admin`),
+   whatever rest-server refuses. Check it: `ssh USER@HOST` on the server must fail. If Tailscale SSH is on
+   there (`tailscale up --ssh`), it may let the server in without any key: `sudo tailscale set --ssh=false`
+   turns it off, once your own key works without it. Tag the other computer (`tag:offsite`, owner `autogroup:admin`),
    and add a grant and a test:
 
    ```jsonc
@@ -1662,6 +1664,25 @@ your repositories hold now, since nothing is deleted there between two prunes.
 5. **The first copy** is as big as your data and goes through your home upload. Let it run for as
    long as it takes, or make it with the other computer still at home.
 6. `sudo scripts/bootstrap-host.sh` once, for the hourly timer behind the alert below.
+
+**With Google Drive as the disk.** If you have room in Drive, the other computer needs no disk: it passes
+the backups on, encrypted by restic before they leave the server. A Raspberry Pi with its card is enough.
+Don't give the server the Google access itself: it could then delete the copies.
+
+- Step 1 becomes `scripts/offsite-host.sh setup USER@HOST --cloud 6`, with the MiB a second it may
+  upload. rclone answers in rest-server's place, append-only too.
+- **An OAuth client of your own**, since rclone's shared one is being retired. In the
+  [Google Cloud console](https://console.cloud.google.com/): make a project, enable the Google Drive API,
+  set the consent screen up for external users, **publish the app** ("In production"; in "Testing" the
+  access ends after 7 days), and create a client of the type "Desktop app". Then, from your own computer,
+  `scripts/offsite-host.sh cloud-login USER@HOST` asks for its ID and secret and shows a link to open in
+  your browser. The access is to the files rclone makes, not to the rest of your Drive.
+- Steps 2 to 6 are the same.
+- **It isn't thinned out:** `prune` and `schedule` are for a disk. `scripts/offsite-host.sh status
+  USER@HOST` says how much it takes and how much is left.
+- **What it doesn't cover:** whoever gets into your Google account, or gets root on the other computer, can
+  delete these copies. The room is shared with Gmail and Photos: if the plan ends and you are over the free
+  15 GB, Gmail can stop receiving mail, so delete the folder `homeserver-backups` and empty Drive's bin first.
 
 **Knowing it works.** `./homeserver doctor` lists "Offsite copy: the last one finished 7 h ago".
 When that is older than `OFFSITE_MAX_AGE_DAYS` (3), doctor warns and the phone gets "The offsite
