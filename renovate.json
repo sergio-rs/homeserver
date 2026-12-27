@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "Pull requests for new versions of the pinned images (compose files and Dockerfiles): every minor and patch update in one pull request a week (CI runs once for them all), each major and each group below (Immich, Beszel, Vaultwarden, Home Assistant) in its own. Images and GitHub Actions are pinned by digest next to their tag (a tag can be moved to other contents, a digest can't). A release waits 3 days before its pull request, so a broken one is usually fixed first; only Docker Hub gives release dates, so images on GHCR don't wait, and security fixes never do. Only image rebuilds (a new digest for the same tag) merge by themselves; everything else waits for you: read the release notes and merge. What CI passes on main is deployed by itself (docs/runbook.md, 'Updating').",
+  "description": "Pull requests for new versions of the pinned images (compose files and Dockerfiles): every minor and patch update in one pull request a week (CI runs once for them all), each major and each group below (Immich, Beszel, Vaultwarden, Home Assistant) in its own. Images and GitHub Actions are pinned by digest next to their tag (a tag can be moved to other contents, a digest can't). A release waits 3 days before its pull request, so a broken one is usually fixed first; only Docker Hub gives release dates, so images on GHCR don't wait, and security fixes never do. Two kinds merge by themselves once CI passes: image rebuilds (a new digest for the same tag) and patches of the few apps that keep no data of yours. Everything else waits for you: read the release notes and merge. What CI passes on main is deployed by itself (docs/runbook.md, 'Updating').",
   "extends": ["config:recommended", ":dependencyDashboard", ":disableRateLimiting", "group:allNonMajor", "docker:pinDigests", "helpers:pinGitHubActionDigests"],
   "timezone": "Europe/Madrid",
   "schedule": ["before 9am on saturday"],
@@ -75,6 +75,14 @@
       "matchUpdateTypes": ["digest"],
       "groupName": "image rebuilds",
       "groupSlug": "image-rebuilds",
+      "automerge": true,
+      "platformAutomerge": false
+    },
+    {
+      "description": "Patches of apps that keep nothing setup can't make again: one pull request that Renovate merges itself once every check passes; a bad one is rolled back by the deploy's health check. An app with data of yours is never here: going back to its older version doesn't undo what the new one changed in its database.",
+      "matchPackageNames": ["ghcr.io/gethomepage/homepage", "ghcr.io/recyclarr/recyclarr", "ghcr.io/flaresolverr/flaresolverr", "lscr.io/linuxserver/prowlarr", "traefik/whoami"],
+      "matchUpdateTypes": ["patch"],
+      "groupName": "safe patches",
       "automerge": true,
       "platformAutomerge": false
     },

@@ -172,7 +172,8 @@ without touching another.
 don't fit. The `music-requests` module covers asking for one track or one album.
 
 **Every image has a fixed version.** Nothing changes until a commit changes it. Renovate proposes each
-update as a pull request, so it passes the same checks as any other change.
+update as a pull request, so it passes the same checks as any other change. Rebuilds of the same version
+and patches of apps that keep no data of yours merge by themselves; the rest wait for a person.
 
 **Every container has a memory limit that swap can't stretch.** A container that goes over it restarts
 alone, and the rest of the server doesn't slow down.
