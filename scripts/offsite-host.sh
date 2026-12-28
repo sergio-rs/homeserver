@@ -89,7 +89,8 @@ start() {
   [[ $code == 401 ]] || die "The service answers ${code:-nothing} on $1, not 401: journalctl -u rest-server -n 20"
   # Something else on that port could have answered.
   systemctl is-active --quiet rest-server || die "The service didn't start: journalctl -u rest-server -n 20"
-  echo "Repository address for a login USER: rest:http://$(tailscale status --json | python3 -c 'import json, sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))'):${1##*:}/USER/"
+  # The address and not the name: a server that doesn't use Tailscale's DNS can't resolve the name.
+  echo "Repository address for a login USER: rest:http://$1/USER/"
 }
 EOF
 )
