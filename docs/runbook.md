@@ -475,6 +475,9 @@ one later:
 sudo scripts/bootstrap-host.sh     # once: the timer that makes the accounts
 ```
 
+**Its name and welcome.** `FRIENDS_NAME` is the title of the form and `FRIENDS_TEXT` your own line under
+it. Only someone with an invite link sees them.
+
 **Inviting someone.** On your page, write who it's for and send the link. It is for one person and works
 for 14 days until it's filled in. Afterwards it is where they find their steps, so whoever has it can see
 them: send it in private. The passwords go from it after a week.

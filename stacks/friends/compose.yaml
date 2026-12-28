@@ -30,6 +30,7 @@ services:
       ROLE: join
       TS_TAILNET: ${TS_TAILNET}
       FRIENDS_NAME: ${FRIENDS_NAME:-}
+      FRIENDS_TEXT: ${FRIENDS_TEXT:-}
       MEDIA_LANGUAGE: ${MEDIA_LANGUAGE:-}
     volumes:
       - ../../services/friends:/app:ro
