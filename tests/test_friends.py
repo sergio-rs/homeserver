@@ -225,14 +225,16 @@ class PageTests(unittest.TestCase):
         self.invite()
         en, es = page["EN"], page["ES"]
         for accept, words in (("es-ES,es;q=0.9,en;q=0.8", es), ("en-GB,en;q=0.9,es;q=0.8", en), ("gl,es;q=0.9,en;q=0.8", es), ("en;q=0.1, es;q=0.5", es),
-                              ("es;q=0,en", en), ("fr-FR,fr;q=0.9", en), ("*", en), ("es;q=x", en), (";;,,q", en), ("", en)):
+                              ("es;q=0,en", en), ("fr-FR,fr;q=0.9", en), ("*", en), ("es;q=x", en), (";;,,q", en),
+                              ("fr,\tes;q=0.9", es), ("en;q=0.9,es;q=1.1", en)):
             with self.subTest(accept):
                 self.assertIn(words["send"], self.ask("/", {"code": CODE}, Accept_Language=accept)[1])
                 body = self.ask("/", Accept_Language=accept)[1]
                 self.assertIn(page["e"](words["nothing"]), body)
                 self.assertIn(f'<html lang="{"es" if words is es else "en"}">', body)
-        with unittest.mock.patch.object(type(page["T"]), "words", es):  # a chat's preview says no language
-            self.assertIn(es["invite"], self.ask("/")[1])
+        for words in (es, en):  # a chat's preview says no language
+            with unittest.mock.patch.object(type(page["T"]), "words", words):
+                self.assertIn(words["invite"], self.ask("/")[1])
         G["ROLE"] = "admin"
         self.assertIn(es["title_admin"], self.ask("/", Accept_Language="es", X_TSDProxy_Username=OWNER)[1])
         self.assertIn(en["title_admin"], self.ask("/", Accept_Language="en", X_TSDProxy_Username=OWNER)[1])

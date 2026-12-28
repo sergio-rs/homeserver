@@ -129,9 +129,9 @@ class Words(threading.local):
     def speak(self, accept):
         """The language a browser asks for first, of the two there are. A chat's preview asks for none: the server's."""
         best = []
-        for place, part in enumerate(accept.lower().split(",")):
-            tag, *extra = part.replace(" ", "").split(";")
-            weight = re.fullmatch(r"q=([01](?:\.\d{0,3})?)", extra[0]) if extra else None
+        for place, part in enumerate(re.sub(r"\s", "", accept.lower()).split(",")):
+            tag, *extra = part.split(";")
+            weight = re.fullmatch(r"q=(0(?:\.\d{0,3})?|1(?:\.0{0,3})?)", extra[0]) if extra else None
             q = float(weight[1]) if weight else 0 if extra else 1
             words = {"es": ES, "en": EN}.get(tag.split("-")[0])
             if words and q:
@@ -194,9 +194,9 @@ button:active,a.button:active{transform:scale(.97)}
 .ship{animation:sail 6s ease-in-out infinite}.book{animation:sail 4s ease-in-out infinite}.book.late{animation-delay:-2.5s}
 @keyframes rise{from{opacity:0;transform:translateY(8px)}}@keyframes lit{50%{opacity:.72}}@keyframes sail{50%{transform:translateY(-4px)}}}"""
 SCRIPT = """function wire() {
-for (const b of document.querySelectorAll('[data-copy]')) { const label = b.textContent; b.addEventListener('click', async () => {
+for (const b of document.querySelectorAll('[data-copy]')) { const label = b.textContent; let back; b.addEventListener('click', async () => {
   const text = b.dataset.copy || location.href;
-  try { await navigator.clipboard.writeText(text); b.textContent = b.dataset.done; setTimeout(() => { b.textContent = label; }, 2000); } catch { prompt(label, text); } }); }
+  try { await navigator.clipboard.writeText(text); b.textContent = b.dataset.done; clearTimeout(back); back = setTimeout(() => { b.textContent = label; }, 2000); } catch { prompt(label, text); } }); }
 for (const i of document.querySelectorAll('input[type=text]')) i.addEventListener('change', () => { i.value = i.value.trim(); });
 for (const b of document.querySelectorAll('[data-share]')) { b.hidden = !navigator.share;
   b.addEventListener('click', () => navigator.share({url: b.dataset.share}).catch(() => {})); }
@@ -213,12 +213,14 @@ async function ask(form) {
   let text = '';
   try { const r = await fetch('/', {method: 'POST', body}); if ([200, 404, 422].includes(r.status)) text = await r.text(); } catch {}
   if (turn !== last) return;  // a newer one is on its way
+  const next = document.createElement('div'); next.innerHTML = text; const drawn = next.querySelector('.hero');
+  if (!drawn) text = '';  // not this program's answer
   if (!text) { if (!form && main.querySelector('[data-live]')) return again();
     const p = document.createElement('p'); p.className = 'bad'; p.role = 'alert'; p.textContent = main.dataset.error; main.append(p); return; }
   if (text === shown) return again();
   // The drawing stays, so its lights come on and nothing in it jumps. Only a new page comes in moving, not an error or a password.
-  const first = !shown, next = document.createElement('div'), hero = main.querySelector('.hero'), title = main.querySelector('h1').textContent;
-  next.innerHTML = shown = text; const drawn = next.querySelector('.hero'); hero.className = drawn.className; drawn.remove();
+  const first = !shown, hero = main.querySelector('.hero'), title = main.querySelector('h1').textContent;
+  shown = text; hero.className = drawn.className; drawn.remove();
   main.classList.toggle('enter', next.querySelector('h1').textContent !== title);
   while (hero.nextSibling) hero.nextSibling.remove(); main.append(...next.childNodes);
   wire(); for (const f of main.querySelectorAll('form')) f.addEventListener('submit', e => { e.preventDefault(); ask(f); });
@@ -575,13 +577,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.reply(status, part=body)
 
     def do_GET(self):
-        T.speak(self.headers.get("Accept-Language", ""))
+        T.speak(",".join(self.headers.get_all("Accept-Language", [])))
         self.handle_page()
 
     do_HEAD = do_GET
 
     def do_POST(self):
-        T.speak(self.headers.get("Accept-Language", ""))
+        T.speak(",".join(self.headers.get_all("Accept-Language", [])))
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
