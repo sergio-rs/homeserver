@@ -28,6 +28,7 @@ import os
 import re
 import secrets
 import stat
+import threading
 import time
 import urllib.parse
 from pathlib import Path
@@ -116,7 +117,29 @@ ES = {
     "not_you": "Esta página no es tuya", "not_you_text": "Has entrado como {}. Si este servidor es tuyo, guarda ese nombre en él con ./homeserver env set FRIENDS_OWNER - y ejecuta ./homeserver up.", "nobody": "alguien que Tailscale no conoce",
     "setup": "Antes del primer amigo", "setup_text": "Un servicio se ofrece cuando tiene su enlace de invitación de Tailscale (docs/runbook.md, «Friends»). Ninguno de estos lo tiene:",
 }
-T = ES if SPANISH else EN
+
+
+class Words(threading.local):
+    """The words in the language of whoever is asking: every request has a thread of its own."""
+    words = ES if SPANISH else EN
+
+    def __getitem__(self, key):
+        return self.words[key]
+
+    def speak(self, accept):
+        """The language a browser asks for first, of the two there are. A chat's preview asks for none: the server's."""
+        best = []
+        for place, part in enumerate(accept.lower().split(",")):
+            tag, *extra = part.replace(" ", "").split(";")
+            weight = re.fullmatch(r"q=([01](?:\.\d{0,3})?)", extra[0]) if extra else None
+            q = float(weight[1]) if weight else 0 if extra else 1
+            words = {"es": ES, "en": EN}.get(tag.split("-")[0])
+            if words and q:
+                best.append((-q, place, words is ES))
+        self.words = (ES if min(best)[2] else EN) if best else EN if accept.strip() else type(self).words
+
+
+T = Words()
 ADDRESS = {"films": "jellyfin", "requests": "requests", "books": "kavita"}
 e = html.escape
 SCENE = Path(__file__).with_name("scene.svg").read_text()
@@ -136,10 +159,10 @@ input[type=text]{height:3rem;padding:0 .875rem;border:0;border-radius:.75rem;bac
 label.pick{display:flex;gap:.75rem;align-items:flex-start;min-height:1.75rem}
 label.pick span{display:flex;flex-direction:column}
 input[type=checkbox]{width:1.25rem;height:1.25rem;margin:.125rem 0 0;accent-color:var(--sun);flex:none}
-button,a.button{display:inline-flex;align-items:center;justify-content:center;min-height:3rem;padding:0 1.125rem;border:0;border-radius:.75rem;background:var(--sun);color:#1d1508;font:inherit;font-weight:600;text-decoration:none;cursor:pointer}
+button,a.button{display:inline-flex;align-items:center;justify-content:center;min-height:3rem;padding:0 1.125rem;border:0;border-radius:.75rem;background:var(--sun);color:#1d1508;font:inherit;font-weight:600;text-decoration:none;cursor:pointer;transition:transform .16s cubic-bezier(.23,1,.32,1),background-color .15s ease}
 button.plain,a.plain{background:transparent;color:var(--fg);font-weight:500;box-shadow:inset 0 0 0 1px rgb(255 255 255/.24)}
 button.danger{background:var(--red);color:#000}
-@media (hover:hover){button:hover,a.button:hover{filter:brightness(1.08)}button.plain:hover,a.plain:hover{background:rgb(255 255 255/.06)}}
+@media (hover:hover) and (pointer:fine){button:hover,a.button:hover{background:#ffcd78}button.plain:hover,a.plain:hover{background:rgb(255 255 255/.06)}button.danger:hover{background:#ff9d8b}}
 :focus-visible{outline:2px solid var(--sun);outline-offset:2px}[tabindex="-1"]{outline:0}
 .row{display:flex;gap:.625rem;flex-wrap:wrap}.row>*{flex:1}
 .bad{color:var(--red)}
@@ -147,12 +170,14 @@ summary{cursor:pointer;color:var(--muted);font-size:.875rem}details[open] summar
 dl{display:grid;grid-template-columns:auto 1fr;gap:.25rem .875rem;margin:0}dt{color:var(--muted)}dd{margin:0;overflow-wrap:anywhere;user-select:all}
 code{font:inherit;user-select:all;overflow-wrap:anywhere}
 .scene{display:block;width:100%;height:100%}
-main:has(.hero){padding-top:0}.hero{height:clamp(13rem,38svh,21rem);margin:0 calc(50% - 50vw);-webkit-mask:linear-gradient(#000 82%,transparent);mask:linear-gradient(#000 82%,transparent)}
+main:has(.hero){padding-top:0}.hero{position:relative;height:clamp(13rem,38svh,21rem);margin:0 calc(50% - 50vw);-webkit-mask:linear-gradient(#000 82%,transparent);mask:linear-gradient(#000 82%,transparent)}
 .steps{display:flex;flex-direction:column;gap:1.75rem;margin:.5rem 0 0;padding:0;list-style:none;counter-reset:step}
 .steps>li{position:relative;display:flex;flex-direction:column;gap:.75rem;padding-left:2.75rem;counter-increment:step}
 .steps>li::before{content:counter(step);position:absolute;left:0;top:-.125rem;width:1.875rem;height:1.875rem;border-radius:50%;background:rgb(247 189 91/.14);color:var(--sun);font-weight:600;line-height:1.875rem;text-align:center}
 .steps h2{margin:0;font-size:1.0625rem}
-.hero.low{height:11rem}.night .scene{filter:saturate(.45) brightness(.6)}.night .lit{display:none}
+.hero.low{height:11rem}.hero::after{content:"";position:absolute;inset:0;background:#101a22;opacity:0;transition:opacity .8s ease}.night::after{opacity:.6}
+.lit{transition:opacity .8s ease}.night .lit{opacity:0}
+.enter>:not(.hero){animation:enter .2s ease backwards}@keyframes enter{from{opacity:0}}
 .person{display:flex;gap:.75rem;align-items:center}.person>b{flex:none;width:2.75rem;height:2.75rem;border-radius:50%;background:rgb(247 189 91/.14);color:var(--sun);font:600 1.25rem/2.75rem ui-serif,"Noto Serif",Georgia,serif;text-align:center}
 .person span{display:flex;flex-direction:column;min-width:0;overflow-wrap:anywhere}
 .chips{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}.chips span{display:inline-flex;gap:.375rem;align-items:center;padding:.25rem .75rem .25rem .5rem;border-radius:2rem;background:rgb(255 255 255/.07);font-size:.875rem}
@@ -163,12 +188,15 @@ details form,details .muted{margin-bottom:.75rem}summary{min-height:1.75rem}
 main:has(.hero){max-width:none;margin:0;padding:3rem 4rem 3rem calc(50vw + 4rem);min-height:100vh;justify-content:center}main:has(.hero)>*{width:100%;max-width:28rem}
 main>.hero,main>.hero.low{position:fixed;inset:0 50vw 0 0;width:auto;max-width:none;height:auto;margin:0;-webkit-mask:linear-gradient(90deg,#000 80%,transparent);mask:linear-gradient(90deg,#000 80%,transparent)}}
 @media (prefers-reduced-motion:no-preference){
-.lit{animation:lit 7s ease-in-out infinite}.ship{animation:sail 6s ease-in-out infinite}.book{animation:sail 4s ease-in-out infinite}.late{animation-delay:-2.5s}
-@keyframes lit{50%{opacity:.72}}@keyframes sail{50%{transform:translateY(-4px)}}}"""
+button:active,a.button:active{transform:scale(.97)}
+.enter>:not(.hero){animation:rise .28s cubic-bezier(.23,1,.32,1) backwards}.enter>:nth-child(3){animation-delay:.04s}.enter>:nth-child(n+4){animation-delay:.07s}
+.hero:not(.night) .lit{animation:lit 7s ease-in-out 1s infinite}.hero:not(.night) .lit.late{animation-delay:3.5s}
+.ship{animation:sail 6s ease-in-out infinite}.book{animation:sail 4s ease-in-out infinite}.book.late{animation-delay:-2.5s}
+@keyframes rise{from{opacity:0;transform:translateY(8px)}}@keyframes lit{50%{opacity:.72}}@keyframes sail{50%{transform:translateY(-4px)}}}"""
 SCRIPT = """function wire() {
-for (const b of document.querySelectorAll('[data-copy]')) b.addEventListener('click', async () => {
+for (const b of document.querySelectorAll('[data-copy]')) { const label = b.textContent; b.addEventListener('click', async () => {
   const text = b.dataset.copy || location.href;
-  try { await navigator.clipboard.writeText(text); b.textContent = b.dataset.done; } catch { prompt(b.textContent, text); } });
+  try { await navigator.clipboard.writeText(text); b.textContent = b.dataset.done; setTimeout(() => { b.textContent = label; }, 2000); } catch { prompt(label, text); } }); }
 for (const i of document.querySelectorAll('input[type=text]')) i.addEventListener('change', () => { i.value = i.value.trim(); });
 for (const b of document.querySelectorAll('[data-share]')) { b.hidden = !navigator.share;
   b.addEventListener('click', () => navigator.share({url: b.dataset.share}).catch(() => {})); }
@@ -176,7 +204,7 @@ for (const f of document.querySelectorAll('input[value=films]')) { const r = f.f
   r.addEventListener('change', () => { if (r.checked) f.checked = true; });
   f.addEventListener('change', () => { if (!f.checked) r.checked = false; }); }
 }
-wire();"""
+wire(); document.addEventListener('touchstart', () => {}, {passive: true});  // iOS shows a press only then"""
 # The code stays after the #, so it is in no address a proxy sees: this sends it in the body.
 JOIN = """
 const main = document.querySelector('main'); let shown, timer, last = 0;
@@ -188,7 +216,11 @@ async function ask(form) {
   if (!text) { if (!form && main.querySelector('[data-live]')) return again();
     const p = document.createElement('p'); p.className = 'bad'; p.role = 'alert'; p.textContent = main.dataset.error; main.append(p); return; }
   if (text === shown) return again();
-  const first = !shown; main.innerHTML = shown = text;
+  // The drawing stays, so its lights come on and nothing in it jumps. Only a new page comes in moving, not an error or a password.
+  const first = !shown, next = document.createElement('div'), hero = main.querySelector('.hero'), title = main.querySelector('h1').textContent;
+  next.innerHTML = shown = text; const drawn = next.querySelector('.hero'); hero.className = drawn.className; drawn.remove();
+  main.classList.toggle('enter', next.querySelector('h1').textContent !== title);
+  while (hero.nextSibling) hero.nextSibling.remove(); main.append(...next.childNodes);
   wire(); for (const f of main.querySelectorAll('form')) f.addEventListener('submit', e => { e.preventDefault(); ask(f); });
   // A screen reader goes on from the new page's title, or from what was wrong.
   const top = main.querySelector('[role=alert]') || main.querySelector('h1'); top.tabIndex = -1; if (!first) top.focus({preventScroll: !form}); again(); }
@@ -294,7 +326,7 @@ def page(title, body, nonce):
     script = SCRIPT + (JOIN if ROLE == "join" else "")
     # What a chat shows under the link: that it's an invitation, and nothing about whose.
     preview = f'<meta property="og:title" content="{T["invite"]}"><meta property="og:description" content="{T["invite_text"]}">' if ROLE == "join" else ""
-    return f"""<!doctype html><html lang="{'es' if SPANISH else 'en'}"><head><meta charset="utf-8">
+    return f"""<!doctype html><html lang="{'es' if T.words is ES else 'en'}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex">
 <meta name="color-scheme" content="dark"><meta name="theme-color" content="#0b1622">{preview}<title>{e(title)}</title><style nonce="{nonce}">{STYLE}</style></head>
 <body><main data-loading="{T['loading']}" data-error="{T['error']}">{body}</main><script nonce="{nonce}">{script}</script></body></html>""".encode()
@@ -543,11 +575,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.reply(status, part=body)
 
     def do_GET(self):
+        T.speak(self.headers.get("Accept-Language", ""))
         self.handle_page()
 
     do_HEAD = do_GET
 
     def do_POST(self):
+        T.speak(self.headers.get("Accept-Language", ""))
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
