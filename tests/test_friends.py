@@ -231,6 +231,26 @@ class PageTests(unittest.TestCase):
         self.assertNotIn('value="allow"', body)
         self.assertIn('value="none"', body)
 
+    def boxes(self):
+        """What the first card would send: the ticked boxes that aren't disabled."""
+        return re.findall(r'value="(films|requests|books)" checked>', self.yours()[1])
+
+    def test_a_ticked_box_is_always_one_that_can_be_sent(self):
+        everything = ["films", "requests", "books"]
+        self.person(asked=everything)
+        (self.data / "people/setup.json").write_text('{"missing": ["films"]}')
+        self.assertEqual(self.boxes(), ["books"])
+        self.assertNotRegex(self.yours()[1], "checked disabled")
+        self.person(state="ready", services=["films"], error="down", wanted=everything)
+        (self.data / "people/setup.json").write_text('{"missing": ["films", "books"]}')
+        self.assertEqual(self.boxes(), ["films", "requests"])
+        self.assertNotRegex(self.yours()[1], "checked disabled")
+
+    def test_a_link_without_a_name_doesnt_break_your_page(self):
+        self.invite()
+        put(self.data, "links", CODE, {"code": CODE, "label": "", "created": time.time()})
+        self.assertEqual(self.yours()[0], 200)
+
     def test_nothing_ticked_is_not_a_removal(self):
         self.person()
         self.press(action="allow")

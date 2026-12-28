@@ -490,7 +490,7 @@ just by signing in: import other people yourself, in Seerr's Users. In Kavita,
 they read and download. `FRIENDS_JELLYFIN_LIBRARIES` and `FRIENDS_KAVITA_LIBRARIES` limit which
 libraries they see. Changing these is for the friends you approve from then on.
 
-**Changing or removing.** Tick or untick on your page. **Remove access** deletes the accounts this made,
+**Changing or removing.** On your page, under **Change what they have**, when you offer more than one thing. **Remove access** deletes the accounts this made,
 and only those. The machine stays in their Tailscale, with nothing they can open: to take it away too,
 Machines → **⋯** → **Share…** and remove them there.
 

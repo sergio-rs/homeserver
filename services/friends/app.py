@@ -167,7 +167,9 @@ main>.hero,main>.hero.low{position:fixed;inset:0 50vw 0 0;width:auto;max-width:n
 @keyframes lit{50%{opacity:.72}}@keyframes sail{50%{transform:translateY(-4px)}}}"""
 SCRIPT = """function wire() {
 for (const b of document.querySelectorAll('[data-copy]')) b.addEventListener('click', async () => {
-  await navigator.clipboard.writeText(b.dataset.copy || location.href); b.textContent = b.dataset.done; });
+  const text = b.dataset.copy || location.href;
+  try { await navigator.clipboard.writeText(text); b.textContent = b.dataset.done; } catch { prompt(b.textContent, text); } });
+for (const i of document.querySelectorAll('input[type=text]')) i.addEventListener('change', () => { i.value = i.value.trim(); });
 for (const b of document.querySelectorAll('[data-share]')) { b.hidden = !navigator.share;
   b.addEventListener('click', () => navigator.share({url: b.dataset.share}).catch(() => {})); }
 for (const f of document.querySelectorAll('input[value=films]')) { const r = f.form.querySelector('input[value=requests]'); if (!r) continue;
@@ -313,6 +315,12 @@ def chips(services):
     return "".join(f'<span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="{ICONS[s]}"/></svg>{T[s]}</span>' for s in services)
 
 
+def shut(lacking, has=()):
+    """The boxes that can't be ticked: what you don't offer and they don't have, and asking for titles without films."""
+    out = [s for s in lacking if s not in has]
+    return [*out, "requests"] if "films" in out and "requests" not in out else out
+
+
 def picks(chosen, disabled=(), shown=SERVICES):
     return "".join(f'<label class="pick"><input type="checkbox" name="service" value="{s}"{" checked" if s in chosen else ""}'
                    f'{" disabled" if s in disabled else ""}><span>{T[s]}<small>{T[s + "_app"]}'
@@ -331,7 +339,7 @@ def form(user="", chosen=(), error=""):
         # Your own line says what it is; without one, this does.
         what = ("" if TEXT else f'<div class="chips">{chips(there)}</div>') + f'<input type="hidden" name="service" value="{there[0]}">'
     else:
-        what = f'<div class="card">{picks(chosen, shown=there)}</div>'
+        what = f'<div class="card" role="group" aria-label="{T["bad_what"]}">{picks(chosen, shown=there)}</div>'
     # The rule for a name shows only to whoever breaks it: from the browser first, then from here.
     return f"""{scene(NAME, TEXT or T['lead'])}<form method="post">{what}
 <label class="field">{T['user']}<input type="text" name="user" value="{e(user)}" required minlength="3" maxlength="20" pattern="[A-Za-z0-9][A-Za-z0-9._\\-]*"
@@ -421,7 +429,7 @@ def admin(now=None):
             continue
         label = invite["label"]
         def who(text):
-            return f'<div class="person"><b aria-hidden="true">{e(label[0].upper())}</b><span><strong>{e(label)}</strong><small>{e(text)}</small></span></div>'
+            return f'<div class="person"><b aria-hidden="true">{e(label[:1].upper())}</b><span><strong>{e(label)}</strong><small>{e(text)}</small></span></div>'
         if not person:
             if valid(invite, now):
                 url, until = link(invite["code"]), time.strftime("%d/%m/%Y", time.localtime(invite["created"] + INVITE_DAYS * 86400))
@@ -443,19 +451,20 @@ def admin(now=None):
             # What you don't offer shows only if they asked for it before you stopped.
             shown = [s for s in SERVICES if s not in lacking or s in person["asked"]]
             what = (f'<div class="chips">{chips(shown)}</div><input type="hidden" name="service" value="{shown[0]}">'
-                    if len(shown) == 1 and shown[0] not in lacking else picks([s for s in person["asked"] if s not in lacking], lacking, shown))
+                    if len(shown) == 1 and shown[0] not in lacking else picks([s for s in person["asked"] if s not in shut(lacking)], shut(lacking), shown))
             waiting.append(f'<form method="post" class="card">{name}{hidden}{what}<div class="row">'
                            f'<button name="action" value="allow">{T["approve"]}</button>'
                            f'<button class="plain" name="action" value="none">{T["decline"]}</button></div></form>')
         elif has or error:
-            ticked = person.get("wanted", has) if error else has
+            closed = shut(lacking, has)
+            ticked = [s for s in (person.get("wanted", has) if error else has) if s not in closed]
             shown = [s for s in SERVICES if s not in lacking or s in has or s in ticked]
-            change = (f'<form method="post">{hidden}{picks(ticked, [s for s in lacking if s not in has], shown)}'
+            change = (f'<form method="post">{hidden}{picks(ticked, closed, shown)}'
                       f'<button class="plain" name="action" value="allow">{T["retry"] if error else T["save"]}</button></form>')
             if not error:  # with one service there is nothing to change, only to remove
                 change = f'<details><summary>{T["change"]}</summary>{change}</details>' if len(shown) > 1 else ""
             # A removal that failed is tried again as one: no box says it.
-            friends.append(f'<div class="card">{name}{error}{f"""<div class="chips">{chips(has)}</div>""" if has else ""}{change if ticked else ""}{remove}</div>')
+            friends.append(f'<div class="card">{name}{error}{f"""<div class="chips">{chips(has)}</div>""" if has and not error else ""}{change if ticked else ""}{remove}</div>')
     def section(title, cards):
         return f'<section><h2>{title}</h2>{"".join(cards)}</section>' if cards else ""
     setup = (f'<div class="card"><strong>{T["setup"]}</strong><p class="muted">{T["setup_text"]} '
