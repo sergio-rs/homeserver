@@ -120,7 +120,7 @@ class PageTests(unittest.TestCase):
         self.invite()
         (self.data / "results/setup.json").write_text('{"missing": ["films", "requests"]}')
         body = self.open()[1]
-        self.assertNotIn("checkbox", body)
+        self.assertNotIn('type="checkbox"', body)
         self.assertIn('type="hidden" name="service" value="books"', body)
 
     def test_asking_for_titles_is_not_offered_without_films(self):
@@ -219,6 +219,17 @@ class PageTests(unittest.TestCase):
         self.assertRegex(body, r'value="books" disabled')
         self.assertEqual(self.press(action="allow", service="films")[0], 303)
         self.assertEqual(got(self.data, "decisions", CODE), {"services": ["films"]})
+
+    def test_with_one_service_your_page_has_no_boxes(self):
+        self.person(asked=["books"])
+        (self.data / "people/setup.json").write_text('{"missing": ["films", "requests"]}')
+        body = self.yours()[1]
+        self.assertNotIn('type="checkbox"', body)
+        self.assertIn('type="hidden" name="service" value="books"', body)
+        put(self.data, "people", CODE, {"user": "ana", "asked": ["books"], "state": "ready", "services": ["books"]})
+        body = self.yours()[1]
+        self.assertNotIn('value="allow"', body)
+        self.assertIn('value="none"', body)
 
     def test_nothing_ticked_is_not_a_removal(self):
         self.person()
