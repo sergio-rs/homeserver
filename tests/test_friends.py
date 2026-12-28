@@ -123,6 +123,22 @@ class PageTests(unittest.TestCase):
         self.assertNotIn("checkbox", body)
         self.assertIn('type="hidden" name="service" value="books"', body)
 
+    def test_asking_for_titles_is_not_offered_without_films(self):
+        self.invite()
+        (self.data / "results/setup.json").write_text('{"missing": ["films"]}')
+        self.assertNotIn('value="requests"', self.open()[1])
+        (self.data / "results/setup.json").write_text('{"missing": ["films", "books"]}')
+        self.assertEqual(self.open()[0], 404)
+
+    def test_each_password_says_if_it_expired(self):
+        self.invite()
+        now = time.time()
+        put(self.data, "results", CODE, {"state": "ready", "box": page["seal"](CODE, {
+            "user": "ana", "services": ["films", "books"], "passwords": {"films": "old-one", "books": "new-one"},
+            "until": {"films": now - 1, "books": now + 60}, "invites": {"films": SHARE, "books": SHARE}})})
+        body = self.open()[1]
+        self.assertEqual((body.count(page["T"]["expired"]), body.count("••••••••")), (1, 1))
+
     def test_your_welcome_is_shown_as_text_and_only_with_a_link(self):
         self.invite()
         G["TEXT"] = "Come <b>aboard</b>"

@@ -61,12 +61,13 @@ EN = {
     "bad_what": "Choose at least one thing.",
     "waiting": "Request sent", "waiting_text": "Now it's up to the person who invited you. Keep this link: when they say yes, the steps to get in will be here.",
     "live": "This page updates by itself.", "copy_link": "Copy the link",
-    "working": "They said yes", "working_text": "Your access is being made. It takes about a minute.",
+    "working": "They said yes", "working_text": "Your access is being made. It usually takes a minute.",
     "no": "This time it's a no", "no_text": "The request wasn't accepted. If you think it's a mistake, talk to the person who invited you.",
     "gone": "This access is closed", "gone_text": "It's no longer active. If you want to come back, ask the person who invited you.",
     "ready": "You're in", "ready_text": "Three steps, only the first time.", "step1": "Install Tailscale and sign in",
     "step1_text": "It's the private network everything goes through. It's free: create your own account, with Google or Apple for example.",
     "step2": "Accept the invitation", "step2_text": "Open it on the device where you signed in to Tailscale. If Tailscale asks you some questions first, answer them, come back here and press Accept again.",
+    "step2_all": "Accept the invitations", "step2_text_all": "Accept each one on the device where you signed in to Tailscale. If Tailscale asks you some questions first, answer them, come back here and press Accept again.",
     "step3": "Open and sign in", "step3_text": "Tailscale has to be on while you use them.",
     "accept": "Accept", "open": "Open", "your_user": "User", "password": "Password", "same": "the same as for films and series",
     "get": "Get Tailscale", "copy_password": "Copy the password", "show": "Show my password", "show_text": "Save it: it disappears from here after a week.",
@@ -95,12 +96,13 @@ ES = {
     "bad_what": "Elige al menos una cosa.",
     "waiting": "Solicitud enviada", "waiting_text": "Ahora le toca a quien te invitó. Guarda este enlace: cuando te diga que sí, aquí tendrás los pasos para entrar.",
     "live": "Esta página se actualiza sola.", "copy_link": "Copiar el enlace",
-    "working": "Te han dicho que sí", "working_text": "Estamos preparando tu acceso. Tarda un minuto, más o menos.",
+    "working": "Te han dicho que sí", "working_text": "Estamos preparando tu acceso. Suele tardar un minuto.",
     "no": "Esta vez no ha podido ser", "no_text": "La solicitud no se ha aceptado. Si crees que es un error, habla con quien te invitó.",
     "gone": "Este acceso está cerrado", "gone_text": "Ya no está activo. Si quieres volver, díselo a quien te invitó.",
     "ready": "Ya puedes entrar", "ready_text": "Son tres pasos, y solo la primera vez.", "step1": "Instala Tailscale e inicia sesión",
     "step1_text": "Es la red privada por la que va todo. Es gratis: crea tu propia cuenta, por ejemplo con Google o Apple.",
     "step2": "Acepta la invitación", "step2_text": "Ábrela en el dispositivo donde has iniciado sesión en Tailscale. Si antes te hace unas preguntas, respóndelas, vuelve aquí y pulsa Aceptar otra vez.",
+    "step2_all": "Acepta las invitaciones", "step2_text_all": "Acepta cada una en el dispositivo donde has iniciado sesión en Tailscale. Si antes te hace unas preguntas, respóndelas, vuelve aquí y pulsa Aceptar otra vez.",
     "step3": "Abre y entra", "step3_text": "Tailscale tiene que estar activado mientras los usas.",
     "accept": "Aceptar", "open": "Abrir", "your_user": "Usuario", "password": "Contraseña", "same": "la misma que en películas y series",
     "get": "Descargar Tailscale", "copy_password": "Copiar la contraseña", "show": "Ver mi contraseña", "show_text": "Guárdala: desaparece de aquí en una semana.",
@@ -142,7 +144,7 @@ button,a.button{display:inline-flex;align-items:center;justify-content:center;mi
 button.plain,a.plain{background:transparent;color:var(--fg);font-weight:500;box-shadow:inset 0 0 0 1px rgb(255 255 255/.24)}
 button.danger{background:var(--red);color:#000}
 @media (hover:hover){button:hover,a.button:hover{filter:brightness(1.08)}button.plain:hover,a.plain:hover{background:rgb(255 255 255/.06)}}
-:focus-visible{outline:2px solid var(--sun);outline-offset:2px}
+:focus-visible{outline:2px solid var(--sun);outline-offset:2px}[tabindex="-1"]{outline:0}
 .row{display:flex;gap:.625rem;flex-wrap:wrap}.row>*{flex:1}
 .bad{color:var(--red)}
 summary{cursor:pointer;color:var(--muted);font-size:.875rem}details[open] summary{margin-bottom:.75rem}
@@ -174,13 +176,19 @@ for (const f of document.querySelectorAll('input[value=films]')) { const r = f.f
 wire();"""
 # The code stays after the #, so it is in no address a proxy sees: this sends it in the body.
 JOIN = """
-const main = document.querySelector('main'); let shown, timer;
+const main = document.querySelector('main'); let shown, timer, last = 0;
 async function ask(form) {
-  const body = new URLSearchParams(form ? new FormData(form) : {}); body.set('code', location.hash.slice(1));
-  try { const r = await fetch('/', {method: 'POST', body}); const text = await r.text(); if (r.status >= 500 || !text) throw r;
-    if (text === shown) return again(); main.innerHTML = shown = text; }
-  catch { if (!form && main.querySelector('[data-live]')) return again(); const p = document.createElement('p'); p.className = 'bad'; p.textContent = main.dataset.error; main.append(p); return; }
-  wire(); for (const f of main.querySelectorAll('form')) f.addEventListener('submit', e => { e.preventDefault(); ask(f); }); again(); }
+  const turn = ++last, body = new URLSearchParams(form ? new FormData(form) : {}); body.set('code', location.hash.slice(1));
+  let text = '';
+  try { const r = await fetch('/', {method: 'POST', body}); if ([200, 404, 422].includes(r.status)) text = await r.text(); } catch {}
+  if (turn !== last) return;  // a newer one is on its way
+  if (!text) { if (!form && main.querySelector('[data-live]')) return again();
+    const p = document.createElement('p'); p.className = 'bad'; p.role = 'alert'; p.textContent = main.dataset.error; main.append(p); return; }
+  if (text === shown) return again();
+  const first = !shown; main.innerHTML = shown = text;
+  wire(); for (const f of main.querySelectorAll('form')) f.addEventListener('submit', e => { e.preventDefault(); ask(f); });
+  // A screen reader goes on from the new page's title, or from what was wrong.
+  const top = main.querySelector('[role=alert]') || main.querySelector('h1'); top.tabIndex = -1; if (!first) top.focus({preventScroll: !form}); again(); }
 // While the answer or the accounts are on their way, it looks again by itself.
 function again() { clearTimeout(timer); if (main.querySelector('[data-live]')) timer = setTimeout(() => document.hidden ? again() : ask(), 15000); }
 if (location.hash.length > 1) { main.textContent = main.dataset.loading; ask(); }
@@ -294,10 +302,16 @@ def missing():
     return (trusted(DATA / ("people" if ROLE == "admin" else "results") / "setup.json") or {}).get("missing", [])
 
 
-def picks(chosen, disabled=(), offered=SERVICES):
+def offered():
+    """What a friend can ask for. Asking for titles needs films, so it isn't offered without them."""
+    there = [s for s in SERVICES if s not in missing()]
+    return [s for s in there if s != "requests" or "films" in there]
+
+
+def picks(chosen, disabled=(), shown=SERVICES):
     return "".join(f'<label class="pick"><input type="checkbox" name="service" value="{s}"{" checked" if s in chosen else ""}'
                    f'{" disabled" if s in disabled else ""}><span>{T[s]}<small>{T[s + "_app"]}'
-                   f'{". " + T["requests_hint"] if s == "requests" else ""}</small></span></label>' for s in offered)
+                   f'{". " + T["requests_hint"] if s == "requests" else ""}</small></span></label>' for s in shown)
 
 
 # The friend's page.
@@ -315,11 +329,11 @@ def offer(service):
 
 def form(user="", chosen=(), error=""):
     wrong = f'<p class="bad" role="alert">{T[error]}</p>' if error else ""
-    offered = [s for s in SERVICES if s not in missing()]
-    if len(offered) == 1:  # nothing to choose
-        what = f'{offer(offered[0])}<input type="hidden" name="service" value="{offered[0]}">'
+    there = offered()
+    if len(there) == 1:  # nothing to choose
+        what = f'{offer(there[0])}<input type="hidden" name="service" value="{there[0]}">'
     else:
-        what = f'<fieldset><legend>{T["what"]}</legend><div class="card">{picks(chosen, offered=offered)}</div></fieldset>'
+        what = f'<fieldset><legend>{T["what"]}</legend><div class="card">{picks(chosen, shown=there)}</div></fieldset>'
     return f"""{scene(NAME, TEXT or T['lead'], 1)}<form method="post">{what}
 <label class="field">{T['user']}<input type="text" name="user" value="{e(user)}" required minlength="3" maxlength="20"
 autocomplete="off" autocapitalize="none" spellcheck="false"><small>{T['user_hint']}</small></label>{wrong}
@@ -327,7 +341,7 @@ autocomplete="off" autocapitalize="none" spellcheck="false"><small>{T['user_hint
 
 
 def steps(result, shown):
-    services = result["services"]
+    services, many = result["services"], "_all" if len(result["services"]) > 1 else ""
     accept = "".join(f'<a class="button plain" href="{e(result["invites"][s])}" rel="noreferrer">{T["accept"]}{": " + T[s + "_app"] if len(services) > 1 else ""}</a>'
                      for s in services)
     show = "" if shown or not result["passwords"] else (
@@ -336,14 +350,14 @@ def steps(result, shown):
     for s in services:
         url = f"https://{ADDRESS[s]}.{TAILNET}"
         known = result["passwords"].get(s) if shown and s != "requests" else None
-        password = T["same"] if s == "requests" else (known or T["expired"]) if shown or not result["passwords"] else "••••••••"
+        password = T["same"] if s == "requests" else known or ("••••••••" if s in result["passwords"] else T["expired"])
         copy = f'<button type="button" class="plain" data-copy="{e(known)}" data-done="{T["copied"]}">{T["copy_password"]}</button>' if known else ""
         use += (f'<div class="card"><strong>{T[s]} <small>{T[s + "_app"]}</small></strong><dl><dt>{T["your_user"]}</dt><dd>{e(result["user"])}</dd>'
                 f'<dt>{T["password"]}</dt><dd>{e(password)}</dd></dl>{copy}{show if len(services) == 1 else ""}'
                 f'<a class="button" href="{e(url)}" rel="noreferrer">{T["open"]}</a><small><code>{e(url)}</code><br>{T["a_" + s]}</small></div>')
     return f"""{scene(T['ready'], T['ready_text'], 3)}<ol class="steps">
 <li><h2>{T['step1']}</h2><p class="muted">{T['step1_text']}</p><a class="button plain" href="https://tailscale.com/download" rel="noreferrer">{T['get']}</a></li>
-<li><h2>{T['step2']}</h2><p class="muted">{T['step2_text']}</p>{accept}</li>
+<li><h2>{T['step2' + many]}</h2><p class="muted">{T['step2_text' + many]}</p>{accept}</li>
 <li><h2>{T['step3']}</h2><p class="muted">{T['step3_text']}</p>{show if len(services) > 1 else ""}{use}</li></ol>"""
 
 
@@ -361,11 +375,11 @@ def join(fields, now=None):
         return 404, nothing()
     state = (result or {}).get("state") or ("waiting" if asked(read("requests", id)) else "")
     if not state:
-        if not valid(invite, now):
+        if not valid(invite, now) or not offered():
             return 404, nothing()
         if "user" not in fields:
             return 200, form()
-        user, chosen = fields["user"][0].strip(), [s for s in picked(fields) if s not in missing()]
+        user, chosen = fields["user"][0].strip(), [s for s in picked(fields) if s in offered()]
         error = "bad_user" if not re.fullmatch(USER, user) else "" if chosen else "bad_what"
         if error:
             return 422, form(user[:20], chosen, error)
