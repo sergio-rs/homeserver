@@ -426,6 +426,81 @@ has dealt with.
 says why; a name that someone else has answers `INVALIDPASS`. Set another with
 `./homeserver env set SOULSEEK_USERNAME -`, then `./homeserver up`.
 
+### Friends (`friends`)
+
+A form for people you know, and a page for you to answer. You send a link; your friend picks a user
+name and what they'd like (films and series, asking for new titles, books and manga); your phone tells
+you, and you approve all of it, part or none. Within a minute the server has made their Jellyfin, Seerr
+and Kavita accounts, and the same link shows them the steps, Tailscale's invites and their passwords.
+
+**What is on the internet.** One page, `https://join.<tailnet>`, through Tailscale Funnel, because a new
+friend isn't in Tailscale yet. Without an invite link it shows nothing. It holds no app's key and its
+network has no way out, to your apps, to the server itself or to the internet: it leaves the request in a folder, and
+`scripts/friends.py`, on the server, makes the accounts. What a friend gets is stored locked with their
+link's code, which goes after the `#` of the address, where no proxy or log sees it. Your page,
+`https://friends.<tailnet>`, and every app stay inside the tailnet, and the page lets in only
+`FRIENDS_OWNER`, the account you sign in to Tailscale with. The record of who has what, with the passwords
+of their first week, is in `appdata/friends/accounts`: only the server and the backups read it.
+
+**What to offer.** The form shows only the services whose invite link you have set. Films, series and
+requests stream through your debrid account, and both providers forbid sharing it: Real-Debrid suspends
+accounts for it, and TorBox wants its written permission. Books and manga are read from your own disk.
+To offer films without the debrid, keep some in a library of their own on the disk and name it in
+`FRIENDS_JELLYFIN_LIBRARIES`.
+
+**Before the first friend**, in Tailscale's admin page:
+
+1. [Access controls](https://login.tailscale.com/admin/acls): let the form be public. Add this to the
+   policy file, or `tag:homeserver` to the `target` of the `funnel` entry you already have. It only
+   allows it: the form is the one service that asks for it.
+
+   ```jsonc
+   "nodeAttrs": [
+     {"target": ["tag:homeserver"], "attr": ["funnel"]},
+   ],
+   ```
+
+   The grant for `autogroup:shared` of [Before you install](#before-you-install-tailscale) must be
+   there too, or friends get the machine and can't open it.
+2. [Machines](https://login.tailscale.com/admin/machines): on **jellyfin**, **requests** and
+   **kavita**, or only those you want to offer: **⋯** → **Share…** → **Reusable link**, and copy it.
+   A link nobody has used stops working after 30 days.
+
+Then turn the module on. `./homeserver init` asks for your Tailscale name and the three links; to set
+one later:
+
+```sh
+./homeserver env set FRIENDS_OWNER -
+./homeserver env set FRIENDS_INVITE_JELLYFIN -
+sudo scripts/bootstrap-host.sh     # once: the timer that makes the accounts
+```
+
+**Inviting someone.** On your page, write who it's for and send the link. It is for one person and works
+for 14 days until it's filled in. Afterwards it is where they find their steps, so whoever has it can see
+them: send it in private. The passwords go from it after a week.
+
+**What they get.** The Jellyfin user of [Sharing Jellyfin](#sharing-jellyfin-with-friends-and-family):
+it only watches, two streams at once. In Seerr, what they ask for is approved by itself, up to
+`FRIENDS_REQUESTS_PER_WEEK` (`2,1`: two films and one season), and uses your debrid account. With
+this module, approving films turns off Seerr's **Enable New Jellyfin Sign-In**, so nobody gets an account there
+just by signing in: import other people yourself, in Seerr's Users. In Kavita,
+they read and download. `FRIENDS_JELLYFIN_LIBRARIES` and `FRIENDS_KAVITA_LIBRARIES` limit which
+libraries they see. Changing these is for the friends you approve from then on.
+
+**Changing or removing.** Tick or untick on your page. **Remove access** deletes the accounts this made,
+and only those. The machine stays in their Tailscale, with nothing they can open: to take it away too,
+Machines → **⋯** → **Share…** and remove them there.
+
+`scripts/friends.py list` says who has what.
+
+**Goes wrong.**
+
+- The form doesn't open: `docker logs tsdproxy | grep join`. Without the `funnel` line in the policy,
+  Tailscale refuses it. A new public name can take 10 minutes to work.
+- "This page isn't yours": `FRIENDS_OWNER` isn't the name it shows. Set it and run `./homeserver up`.
+- "Didn't work" on your page says which app failed. Fix it and press **Try again**.
+- Nothing happens after you approve: `systemctl status homeserver-friends.path homeserver-friends.timer`.
+
 ### Books & manga (`reading`)
 
 **What it is.** [Kavita](https://www.kavitareader.com) reads books and manga from the media

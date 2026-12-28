@@ -13,8 +13,8 @@
     ▼ Subtitles               ○ Calendar  off           ● Alerts
     ● Music                 ● Money             1/1     ● Monitoring
     ○ Music requests  off     ● Finances                ● Backups
-    ○ Books & manga  off    ● Home              1/1     ○ CI  off
-                              ● Home automation
+    ○ Friends  off          ● Home              1/1     ○ CI  off
+    ○ Books & manga  off      ● Home automation
 ── Depends on ──────────────────────────────────────────────────────────────────
   ✖ Downloads is down  → holds back Player, Requests, Series, Films, Cloud li…
   18 apps → Private network → Tailscale

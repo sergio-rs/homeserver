@@ -22,6 +22,7 @@ include:
   - stacks/automation/compose.yaml
   - stacks/music/compose.yaml
   - stacks/music-requests/compose.yaml
+  - stacks/friends/compose.yaml
   - stacks/reading/compose.yaml
   - stacks/vault/compose.yaml
   - stacks/photos/compose.yaml

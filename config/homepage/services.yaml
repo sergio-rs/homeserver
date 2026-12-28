@@ -66,6 +66,10 @@
         href: https://soulbeet.{{HOMEPAGE_VAR_TAILNET}}
         description: Soulbeet — ask for a song or an album
         icon: mdi-music-note-plus
+    - Friends:  # friends-admin
+        href: https://friends.{{HOMEPAGE_VAR_TAILNET}}
+        description: Invite a friend, and answer who asks
+        icon: mdi-account-multiple-plus
 - Reading:
     - Kavita:  # kavita
         href: https://kavita.{{HOMEPAGE_VAR_TAILNET}}

@@ -118,7 +118,7 @@ class DiskAlertTests(unittest.TestCase):
     def test_a_table_without_each_of_its_rules_is_not_loaded(self):
         (self.dir / "broken").touch()
         without = [line for line in RULES.splitlines() if "dport" in line or "iifname" in line]
-        self.assertEqual(len(without), 7)
+        self.assertEqual(len(without), 8)
         for table in ["table inet homeserver {\n}\n"] + [RULES.replace(line, "") for line in without]:
             with self.subTest(table):
                 (self.dir / "state").write_text("ethernet ok ok ok ok ok\n")

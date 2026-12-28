@@ -276,6 +276,8 @@ step "Firewall: TSDProxy's dashboard only from this machine, CI jobs only to the
 # table, so it never touches Docker's rules; nftables.service stays off (it would flush them).
 # The CI runner's containers (stacks/ci-runner, bridges named hs-ci…) run code from a repository:
 # nothing from them reaches this machine, the home network, the tailnet or the other containers.
+# The page friends ask from (stacks/friends, bridge hs-public) is on the internet: it answers the proxy, and
+# opens nothing on this machine. Docker already keeps it from everything else.
 # No container opens an app's tailnet page (port 443 of its address): the page would take it for the server,
 # which the tailnet lets in everywhere. Apps call each other inside Docker. Other ports stay open, for the
 # offsite copy (8000), and so do the replies to tailnet devices, which go to other ports. Only Tailscale's own
@@ -300,6 +302,7 @@ table inet homeserver {
     type filter hook input priority filter; policy accept;
     tcp dport 8080 iifname != "lo" drop
     iifname "hs-ci*" drop
+    iifname "hs-public*" ct state new drop
   }
   chain forward {
     type filter hook forward priority filter; policy accept;
@@ -398,7 +401,7 @@ disks=ok; [ -z "$missing" ] || disks=missing
 # leaves the unit failed for doctor to see.
 loaded() {
   rules=$(nft list table inet homeserver 2>/dev/null)
-  for rule in 'tcp dport 8080 iifname != "lo" drop' 'iifname "hs-ci*" drop' 'iifname "hs-ci*" ip daddr' \
+  for rule in 'tcp dport 8080 iifname != "lo" drop' 'iifname "hs-ci*" drop' 'iifname "hs-public*" ct state new drop' 'iifname "hs-ci*" ip daddr' \
       'iifname "hs-ci*" ip6 daddr' 'tcp dport 2375 meta skuid' \
       'oifname "tailscale0" ip daddr 100.64.0.0/10 tcp dport 443 drop' \
       'oifname "tailscale0" ip6 daddr fd7a:115c:a1e0::/48 tcp dport 443 drop'; do
@@ -730,6 +733,50 @@ WantedBy=paths.target
 EOF2
 systemctl daemon-reload
 systemctl enable --now homeserver-music-sync.timer homeserver-music-sync.path
+
+step "Friends: the accounts you approve on the friends page"
+# scripts/friends.py apply when a page leaves a file, and every 5 minutes, as the repo's owner. Without
+# the friends module it stops at once.
+cat > /etc/systemd/system/homeserver-friends.service <<EOF2
+[Unit]
+Description=Make or remove the accounts of the friends you answered
+After=docker.service
+# ./homeserver init makes it, after this script.
+ConditionPathExists=$repo/.env
+# The public form can leave files as fast as it likes: that never stops your answers from being done.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+User=$owner
+ExecStart=$repo/scripts/friends.py apply
+EOF2
+cat > /etc/systemd/system/homeserver-friends.timer <<'EOF2'
+[Unit]
+Description=Look at the friends page every 5 minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target
+EOF2
+friends_dir=$(env_value APPDATA_DIR | grep . || echo /srv/appdata)/friends
+cat > /etc/systemd/system/homeserver-friends.path <<EOF2
+[Unit]
+Description=Act on a friend's request or your answer as soon as it is there
+
+[Path]
+PathChanged=$friends_dir/requests
+PathChanged=$friends_dir/decisions
+Unit=homeserver-friends.service
+
+[Install]
+WantedBy=paths.target
+EOF2
+systemctl daemon-reload
+systemctl enable --now homeserver-friends.timer homeserver-friends.path
 
 step "Jellyfin alerts: shared users connecting, disconnecting and playing, as it happens"
 # scripts/jellyfin-alerts.py every minute, as the repo's owner. It sends nothing unless

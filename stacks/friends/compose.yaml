@@ -1,0 +1,95 @@
+# Friends: a form where people you know ask for access, and your page to answer (services/friends).
+# Cap container logs (Docker's json-file default grows without limit).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+services:
+  # https://join.<tailnet>: the only page of this server on the open internet, through Tailscale Funnel.
+  # It has no key, no way out and no other container on its network, and it writes to one folder. What
+  # friends get lies there locked with their link's code, which it only sees when they open it.
+  friends-join:
+    profiles: [friends]
+    image: python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
+    container_name: friends-join
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    mem_limit: 128m
+    memswap_limit: 128m
+    pids_limit: 64
+    logging: *logging
+    restart: unless-stopped
+    user: ${PUID}:${PGID}
+    read_only: true
+    command: python /app/app.py
+    environment:
+      PYTHONUNBUFFERED: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      ROLE: join
+      TS_TAILNET: ${TS_TAILNET}
+      FRIENDS_NAME: ${FRIENDS_NAME:-}
+      MEDIA_LANGUAGE: ${MEDIA_LANGUAGE:-}
+    volumes:
+      - ../../services/friends:/app:ro
+      - ${APPDATA_DIR}/friends/invites:/data/invites:ro
+      - ${APPDATA_DIR}/friends/results:/data/results:ro
+      - ${APPDATA_DIR}/friends/requests:/data/requests
+    networks: [friends-join]
+    labels:
+      tsdproxy.enable: "true"
+      tsdproxy.name: join
+      tsdproxy.port.1: "443/https:8080/http, tailscale_funnel"
+    healthcheck: &healthcheck
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/healthz', timeout=5)"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+
+  # https://friends.<tailnet>: yours (FRIENDS_OWNER), inside the tailnet only.
+  friends-admin:
+    profiles: [friends]
+    image: python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
+    container_name: friends-admin
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    mem_limit: 128m
+    memswap_limit: 128m
+    pids_limit: 64
+    logging: *logging
+    restart: unless-stopped
+    user: ${PUID}:${PGID}
+    read_only: true
+    command: python /app/app.py
+    environment:
+      PYTHONUNBUFFERED: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      ROLE: admin
+      FRIENDS_OWNER: ${FRIENDS_OWNER:-}
+      TZ: ${TZ}
+      TS_TAILNET: ${TS_TAILNET}
+      FRIENDS_NAME: ${FRIENDS_NAME:-}
+      MEDIA_LANGUAGE: ${MEDIA_LANGUAGE:-}
+    volumes:
+      - ../../services/friends:/app:ro
+      - ${APPDATA_DIR}/friends/people:/data/people:ro
+      - ${APPDATA_DIR}/friends/links:/data/links
+      - ${APPDATA_DIR}/friends/invites:/data/invites
+      - ${APPDATA_DIR}/friends/decisions:/data/decisions
+    networks: [friends-admin]
+    labels:
+      tsdproxy.enable: "true"
+      tsdproxy.name: friends
+      tsdproxy.port.1: 443/https:8080/http
+    healthcheck: *healthcheck
+
+networks:
+  # One each, with no way out: the public page can't reach yours, an app or the internet.
+  friends-join:
+    internal: true
+    # The firewall of scripts/bootstrap-host.sh goes by this name: what is behind it opens nothing on the server.
+    driver_opts:
+      com.docker.network.bridge.name: hs-public
+  friends-admin:
+    internal: true
