@@ -57,11 +57,24 @@ def plan(torbox, used, queued, managed, shown, there, cached, elsewhere):
     return out
 
 
-def walk(top):
-    """os.walk that fails on a folder it can't read: its links would count as not used."""
+def links(library, mount, readlink=os.readlink):
+    """{mount folder: names of the files in it the library links to}. Anything it can't read stops the move: its
+    links would count as not used."""
     def fail(error):
         raise error
-    return os.walk(top, onerror=fail)
+    prefix, found = mount.rstrip("/") + "/__all__/", {}
+    for root, folders, names in os.walk(library, onerror=fail):
+        for path in (os.path.join(root, name) for name in names + folders):
+            target = readlink(path) if os.path.islink(path) else ""
+            if target.startswith(prefix):
+                folder, _, name = target[len(prefix):].partition("/")
+                found.setdefault(folder, set()).add(os.path.basename(name))
+    return found
+
+
+def covers(info, wanted):
+    """Whether a Real-Debrid torrent has every wanted file: it can hold only some of a pack's."""
+    return wanted <= {os.path.basename(f["path"]) for f in info.get("files") or [] if f.get("selected")}
 
 
 def ready(torrents):
@@ -166,6 +179,9 @@ def main():
     until = datetime.fromtimestamp(debrid["added"](user["premium_expires_at"]), timezone.utc).astimezone()
     print(f"New account: {PLANS.get(user['plan'], user['plan'])} plan, until {until:%d/%m/%Y}.")
 
+    config = json.loads((Path(env["APPDATA_DIR"]) / "decypharr/config.json").read_text())
+    if old not in [d.get("api_key") for d in config.get("debrids") or [] if d.get("provider") == "torbox"]:
+        sys.exit("Decypharr plays from another TorBox key than .env's: run ./homeserver setup automation first.")
     token = json.loads((Path(env["APPDATA_DIR"]) / "decypharr/auth.json").read_text())["api_token"]
     decypharr = f"http://{debrid['container_ip']('decypharr')}:8282"
     library, mount = env.get("LIBRARY_DIR", "/srv/library"), env.get("DEBRID_MOUNT", "/srv/debrid")
@@ -173,14 +189,22 @@ def main():
 
     def look():
         """Where everything stands now: asked again each time, as the library changes during a long move."""
-        used = debrid["used_folders"](library, mount, walk=walk)
+        used = links(library, mount)
         if not used:
             sys.exit(f"No link in {library} points into {mount}: is the library's disk mounted?")
         torbox = debrid["torbox_list"](old)
-        return plan(torbox, used, debrid["queued_hashes"](env), debrid["decypharr_torrents"](decypharr, token),
-                    debrid["decypharr_folders"](decypharr, token), ready(debrid["torbox_list"](new)),
-                    cached_hashes(sorted({t["hash"].lower() for t in torbox}), old),
-                    ready(debrid["realdebrid_list"](real)) if real else set())
+        managed, shown = debrid["decypharr_torrents"](decypharr, token), debrid["decypharr_folders"](decypharr, token)
+        copies = {t["hash"].lower(): t for t in debrid["realdebrid_list"](real) if t["ready"]} if real else {}
+        found = plan(torbox, set(used), debrid["queued_hashes"](env), managed, shown,
+                     ready(debrid["torbox_list"](new)), cached_hashes(sorted({t["hash"].lower() for t in torbox}), old),
+                     set(copies))
+        for t in found["elsewhere"][:]:
+            wanted = set().union(*(used[f] for f in debrid["names_of"](t, managed, set(used), shown=shown)))
+            copy = copies[t["hash"].lower()]["id"]
+            if t["ready"] and not covers(request(f"https://api.real-debrid.com/rest/1.0/torrents/info/{copy}", real), wanted):
+                found["elsewhere"].remove(t)
+                found["missing"].append(t)
+        return found
 
     found = look()
     report(found)

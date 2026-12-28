@@ -1,7 +1,9 @@
 """scripts/debrid-move.py: the library's TorBox torrents go to the new account before the key changes."""
 import io
 import json
+import os
 import runpy
+import tempfile
 import unittest
 import urllib.error
 from email.message import Message
@@ -78,9 +80,26 @@ class AddTests(unittest.TestCase):
 
 
 class LookTests(unittest.TestCase):
+    def test_the_files_each_mount_folder_gives_the_library(self):
+        with tempfile.TemporaryDirectory() as library:
+            for name, target in (("a", "/srv/debrid/__all__/Pack/S01/e1.mkv"), ("b", "/srv/debrid/__all__/Pack/e2.mkv"),
+                                 ("c", "/elsewhere/x.mkv")):
+                os.symlink(target, f"{library}/{name}")
+            self.assertEqual(move["links"](library, "/srv/debrid"), {"Pack": {"e1.mkv", "e2.mkv"}})
+
+            def refuse(path):
+                raise PermissionError(path)
+            with self.assertRaises(PermissionError):
+                move["links"](library, "/srv/debrid", readlink=refuse)
+
     def test_a_library_that_cannot_be_read_stops_the_move(self):
         with self.assertRaises(OSError):
-            move["debrid"]["used_folders"]("/nowhere/library", "/srv/debrid", walk=move["walk"])
+            move["links"]("/nowhere/library", "/srv/debrid")
+
+    def test_a_real_debrid_copy_counts_only_with_every_linked_file(self):
+        info = {"files": [{"path": "/S01/e1.mkv", "selected": 1}, {"path": "/S01/e2.mkv", "selected": 0}]}
+        self.assertTrue(move["covers"](info, {"e1.mkv"}))
+        self.assertFalse(move["covers"](info, {"e1.mkv", "e2.mkv"}))
 
     def test_only_finished_torrents_count_as_ready(self):
         self.assertEqual(move["ready"]([torrent("A", "AA"), dict(torrent("B", "BB"), ready=False)]), {"aa"})
