@@ -130,7 +130,8 @@ def torbox_list(key):
                        key)["data"] or []
         found += [{"id": t["id"], "name": t["name"], "hash": t["hash"], "added": added(t.get("created_at")),
                    "size": t.get("size"), "ready": bool(t.get("download_finished") and t.get("download_present")),
-                   "folders": folders_of(t.get("files") or [])} for t in page]
+                   "folders": folders_of(t.get("files") or []),
+                   "files": {os.path.basename(f.get("name", "")) for f in t.get("files") or []}} for t in page]
         offset += len(page)
         if len(page) < 1000:
             return found

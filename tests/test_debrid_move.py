@@ -39,11 +39,21 @@ class PlanTests(unittest.TestCase):
         torbox = [torrent("Pack", "AA"), torrent("Pack", "aa"), torrent("Unused", "BB"), torrent("Queued", "CC"),
                   torrent("Moved", "DD"), torrent("On RD", "EE"), torrent("Gone", "FF"), torrent("1234", "1234"),
                   dict(torrent("Dead", "99"), ready=False)]
-        found = move["plan"](torbox, {"Pack", "Moved", "On RD", "Gone", "Dead", "Named by Decypharr"}, {"cc"},
+        found = move["plan"](torbox, dict.fromkeys(["Pack", "Moved", "On RD", "Gone", "Dead", "Named by Decypharr"], {"e1.mkv"}), {"cc"},
                              {"1234": {"Named by Decypharr"}}, {}, there={"dd"}, cached={"aa", "bb", "cc", "dd", "1234"},
                              elsewhere={"ee", "aa"})
         self.assertEqual({k: [t["hash"] for t in v] for k, v in found.items()},
                          {"there": ["DD"], "move": ["AA", "CC", "1234"], "elsewhere": ["EE"], "missing": ["FF"], "broken": ["99"]})
+
+
+    def test_a_folder_named_unlike_its_torrent_is_found_by_its_files(self):
+        """A pack TorBox calls by one episode's name, in a folder with the release's name."""
+        torbox = [dict(torrent("Bleach.S14E04", "AA"), files={"s14e04.mkv", "s14e16.mkv"}),
+                  dict(torrent("Unused", "BB"), files={"other.mkv"}), dict(torrent("Same file", "CC"), files={"e1.mkv"}),
+                  dict(torrent("Pack", "DD"), files={"e1.mkv"})]
+        found = move["plan"](torbox, {"BLEACH S14 [1080p]": {"s14e16.mkv"}, "Pack": {"e1.mkv"}}, set(), {}, {}, set(),
+                             {"aa", "bb", "cc", "dd"}, set())
+        self.assertEqual([t["hash"] for t in found["move"]], ["AA", "DD"])
 
 
 class AddTests(unittest.TestCase):

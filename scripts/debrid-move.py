@@ -43,13 +43,17 @@ def plan(torbox, used, queued, managed, shown, there, cached, elsewhere):
     """What the library needs from the old account: {"there", "move", "elsewhere", "missing",
     "broken"}, lists of torrents. Broken: the old account can't play it either, so nothing is lost.
 
-    torbox: the old account's torrents; used: the mount folders the library links into; queued: hashes in a queue;
+    torbox: the old account's torrents; used: {mount folder: linked file names} (links); queued: hashes in a queue;
     managed/shown: Decypharr's names by hash; there: hashes ready in the new account; cached: hashes TorBox has cached;
-    elsewhere: hashes ready on Real-Debrid. A hash the old account has twice counts once."""
+    elsewhere: hashes ready on Real-Debrid. A hash the old account has twice counts once.
+    A folder no torrent's name matches goes to the torrents with its files: the names can be quite different."""
     out, seen = {"there": [], "move": [], "elsewhere": [], "missing": [], "broken": []}, set()
-    for t in torbox:
+    folders = set(used)
+    named = [debrid["names_of"](t, managed, folders, shown=shown) for t in torbox]
+    unnamed = set().union(*(used[f] for f in folders.difference(*named)))
+    for t, names in zip(torbox, named):
         key = t["hash"].lower()
-        if key in seen or not (key in queued or debrid["names_of"](t, managed, used, shown=shown)):
+        if key in seen or not (key in queued or names or unnamed & t.get("files", set())):
             continue
         seen.add(key)
         out["there" if key in there else "move" if key in cached else "elsewhere" if key in elsewhere
@@ -195,11 +199,12 @@ def main():
         torbox = debrid["torbox_list"](old)
         managed, shown = debrid["decypharr_torrents"](decypharr, token), debrid["decypharr_folders"](decypharr, token)
         copies = {t["hash"].lower(): t for t in debrid["realdebrid_list"](real) if t["ready"]} if real else {}
-        found = plan(torbox, set(used), debrid["queued_hashes"](env), managed, shown,
+        found = plan(torbox, used, debrid["queued_hashes"](env), managed, shown,
                      ready(debrid["torbox_list"](new)), cached_hashes(sorted({t["hash"].lower() for t in torbox}), old),
                      set(copies))
         for t in found["elsewhere"][:]:
-            wanted = set().union(*(used[f] for f in debrid["names_of"](t, managed, set(used), shown=shown)))
+            names = debrid["names_of"](t, managed, set(used), shown=shown)
+            wanted = set().union(*(used[f] for f in names)) or t["files"] & set().union(*used.values())
             copy = copies[t["hash"].lower()]["id"]
             if t["ready"] and not covers(request(f"https://api.real-debrid.com/rest/1.0/torrents/info/{copy}", real), wanted):
                 found["elsewhere"].remove(t)
