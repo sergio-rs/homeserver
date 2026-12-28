@@ -221,6 +221,22 @@ class PageTests(unittest.TestCase):
         self.assertEqual(self.press(action="allow", service="films")[0], 303)
         self.assertEqual(got(self.data, "decisions", CODE), {"services": ["films"]})
 
+    def test_a_chat_gets_a_picture_and_the_tab_an_icon(self):
+        for role in ("join", "admin"):
+            G["ROLE"] = role
+            for path, kind, start in (("/icon.svg", "image/svg+xml", b"<svg"), ("/icon.png", "image/png", b"\x89PNG"), ("/preview.jpg", "image/jpeg", b"\xff\xd8")):
+                with urllib.request.urlopen(f"http://{self.host}{path}") as reply:
+                    data = reply.read()
+                    self.assertEqual((reply.headers["Content-Type"], int(reply.headers["Content-Length"])), (kind, len(data)))
+                    self.assertTrue(data.startswith(start))
+                    self.assertLess(len(data), 300_000, "WhatsApp shows no picture over 300 KB")
+        G["ROLE"] = "join"
+        body = self.ask()[1]
+        self.assertIn('property="og:image" content="https://join.example.ts.net/preview.jpg"', body)
+        self.assertIn('href="/icon.svg"', body)
+        self.assertNotIn("Ohara", body)
+        self.assertEqual(self.ask("/preview.png")[0], 404)
+
     def test_each_page_speaks_the_browsers_language(self):
         self.invite()
         en, es = page["EN"], page["ES"]

@@ -53,7 +53,7 @@ EN = {
     "films": "Films and series", "requests": "Ask for new titles", "books": "Books and manga",
     "films_app": "Jellyfin", "requests_app": "Seerr", "books_app": "Kavita",
     "requests_hint": "Needs films and series: it's the same account",
-    "invite": "You have an invitation", "invite_text": "Open it to see what's inside.",
+    "invite": "You have an invitation", "invite_text": "Open it to see what's inside.", "preview": "An island with a great tree full of lit windows, a small ship and books flying like gulls.",
     "lead": "You're invited.",
     "user": "Choose a user name", "user_hint": "3 to 20 letters or numbers, no spaces or accents",
     "send": "Ask for access", "bad_user": "That user name can't be used: 3 to 20 letters or numbers, no spaces or accents.",
@@ -87,7 +87,7 @@ ES = {
     "films": "Películas y series", "requests": "Pedir títulos nuevos", "books": "Libros y manga",
     "films_app": "Jellyfin", "requests_app": "Seerr", "books_app": "Kavita",
     "requests_hint": "Necesita películas y series: es la misma cuenta",
-    "invite": "Tienes una invitación", "invite_text": "Ábrela para ver qué hay dentro.",
+    "invite": "Tienes una invitación", "invite_text": "Ábrela para ver qué hay dentro.", "preview": "Una isla con un gran árbol lleno de ventanas encendidas, un barquito y libros que vuelan como gaviotas.",
     "lead": "Te han invitado.",
     "user": "Elige tu nombre de usuario", "user_hint": "De 3 a 20 letras o números, sin espacios ni acentos",
     "send": "Pedir acceso", "bad_user": "Ese nombre de usuario no vale: de 3 a 20 letras o números, sin espacios ni acentos.",
@@ -142,7 +142,11 @@ class Words(threading.local):
 T = Words()
 ADDRESS = {"films": "jellyfin", "requests": "requests", "books": "kavita"}
 e = html.escape
-SCENE = Path(__file__).with_name("scene.svg").read_text()
+HERE = Path(__file__).parent
+SCENE = (HERE / "scene.svg").read_text()
+# The tab's icon, a phone's, and the picture a chat shows under the link. They are the same for everybody.
+PICTURES = {f"/{name}": (kind, (HERE / name).read_bytes()) for name, kind in
+            (("icon.svg", "image/svg+xml"), ("icon.png", "image/png"), ("preview.jpg", "image/jpeg"))}
 ICONS = {"films": "M4 5h16v14H4zM10 9l5 3-5 3z", "requests": "M12 5v14M5 12h14", "books": "M12 7Q8 4 3 5v13q5-1 9 2 4-3 9-2V5q-5-1-9 2zM12 7v13"}
 
 STYLE = """:root{color-scheme:dark;--bg:#0b1622;--fg:#f2ede2;--muted:#a3b3b8;--card:#132431;--field:#0d1a26;--ring:rgb(255 255 255/.11);--sun:#f7bd5b;--red:#ff8a75}
@@ -329,10 +333,12 @@ def valid(invite, now=None):
 def page(title, body, nonce):
     script = SCRIPT + (JOIN if ROLE == "join" else "")
     # What a chat shows under the link: that it's an invitation, and nothing about whose.
-    preview = f'<meta property="og:title" content="{T["invite"]}"><meta property="og:description" content="{T["invite_text"]}">' if ROLE == "join" else ""
+    preview = (f'<meta property="og:type" content="website"><meta property="og:title" content="{T["invite"]}"><meta property="og:description" content="{T["invite_text"]}">'
+               f'<meta property="og:image" content="https://join.{TAILNET}/preview.jpg"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">'
+               f'<meta property="og:image:alt" content="{T["preview"]}"><meta name="twitter:card" content="summary_large_image">') if ROLE == "join" else ""
     return f"""<!doctype html><html lang="{'es' if T.words is ES else 'en'}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex">
-<meta name="color-scheme" content="dark"><meta name="theme-color" content="#0b1622">{preview}<title>{e(title)}</title><style nonce="{nonce}">{STYLE}</style></head>
+<meta name="color-scheme" content="dark"><meta name="theme-color" content="#0b1622"><link rel="icon" type="image/svg+xml" href="/icon.svg"><link rel="apple-touch-icon" href="/icon.png">{preview}<title>{e(title)}</title><style nonce="{nonce}">{STYLE}</style></head>
 <body><main data-loading="{T['loading']}" data-error="{T['error']}">{body}</main><script nonce="{nonce}">{script}</script></body></html>""".encode()
 
 
@@ -545,8 +551,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(status)
         for name, value in (("Content-Type", "text/html; charset=utf-8"), ("Content-Length", str(len(data))), ("Cache-Control", "no-store"),
                             ("Referrer-Policy", "same-origin" if ROLE == "admin" else "no-referrer"), ("X-Content-Type-Options", "nosniff"), ("X-Robots-Tag", "noindex"),
-                            ("Content-Security-Policy", f"default-src 'none'; style-src 'nonce-{nonce}'; script-src 'nonce-{nonce}'; connect-src 'self'; "
+                            ("Content-Security-Policy", f"default-src 'none'; style-src 'nonce-{nonce}'; script-src 'nonce-{nonce}'; connect-src 'self'; img-src 'self'; "
                                                         "form-action 'self'; base-uri 'none'; frame-ancestors 'none'"), *headers):
+            self.send_header(name, value)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
+    def picture(self, kind, data):
+        self.send_response(200)
+        for name, value in (("Content-Type", kind), ("Content-Length", str(len(data))), ("Cache-Control", "public, max-age=86400"),
+                            ("X-Content-Type-Options", "nosniff"), ("X-Robots-Tag", "noindex"), ("Content-Security-Policy", "default-src 'none'")):
             self.send_header(name, value)
         self.end_headers()
         if self.command != "HEAD":
@@ -556,6 +571,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         path = self.path.split("?")[0]
         if path == "/healthz":
             return self.reply(204)
+        if path in PICTURES and fields is None:
+            return self.picture(*PICTURES[path])
         if ROLE == "admin":
             # TSDProxy says who Tailscale knows the visitor as, and drops what a visitor claims to be.
             visitor = self.headers.get("x-tsdproxy-username", "").strip()
