@@ -3,7 +3,7 @@
 SHELL := /bin/bash
 COMPOSE := docker compose
 
-.PHONY: help init backrest-init media-init music-init music-requests-init jellyfin-user jellyfin-message jellyfin-messages jellyfin-message-cancel jellyfin-skip-intro spanish-tracks arr-init seerr-init manga-init photos-prepare photos-init vault-backup home-prepare photos-backup sync-init dns-init backup-drive backup-offsite backup-remote emulation-backup monitoring-prepare monitoring-init debrid-key torbox-key debrid-cleanup agent-token agent-login agent-run aiostreams-init agents-share check network config up release public-check down restart ps logs pull
+.PHONY: help init backrest-init media-init music-init music-requests-init jellyfin-user jellyfin-message jellyfin-messages jellyfin-message-cancel jellyfin-skip-intro spanish-tracks arr-init seerr-init manga-init photos-prepare photos-init vault-backup home-prepare photos-backup sync-init dns-init backup-drive backup-offsite backup-remote emulation-backup monitoring-prepare monitoring-init debrid-key torbox-key torbox-move debrid-cleanup agent-token agent-login agent-run aiostreams-init agents-share check network config up release public-check down restart ps logs pull
 
 # In a second checkout (a git worktree: its .git is a file) every target that starts, stops or configures the apps
 # would replace the running server's, so only these read-only ones run there.
@@ -58,6 +58,9 @@ debrid-key: ## Store the Real-Debrid API token in .env (input hidden)
 
 torbox-key: ## Store the TorBox API key in .env (input hidden)
 	@./scripts/debrid-key.sh torbox
+
+torbox-move: ## Say what the library needs moved to another TorBox account; MOVE=1 moves it and changes the key
+	@./scripts/debrid-move.py $(if $(filter 1,$(MOVE)),--move) $(if $(LIMIT),--limit $(LIMIT))
 
 debrid-cleanup: ## List debrid torrents nothing in the library uses; DELETE=1 deletes them
 	@./scripts/debrid-cleanup.py $(if $(DELETE),--delete) $(if $(ALL),--all)
