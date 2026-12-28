@@ -744,7 +744,7 @@ allow that host with `./homeserver env set TORRENT_URL_HOSTS <host>`, then `./ho
   `make torbox-move`. It asks for the new key and says what would move; `make torbox-move MOVE=1` adds the torrents
   the library uses to the new account and then changes the key. Changing only the key would leave those titles behind.
   Then `./homeserver up` and `./homeserver setup automation`, as above. The old account is only read, so going back is
-  `make torbox-key` with its key.
+  `make torbox-key` with its key and those two commands.
 - After changing `MEDIA_LANGUAGE`, `MEDIA_COUNTRY` or `MEDIA_AUDIO`: `./homeserver up`, then
   `./homeserver setup automation`. Jellyfin's libraries and users keep the language they were made
   with: change those in Jellyfin's dashboard.

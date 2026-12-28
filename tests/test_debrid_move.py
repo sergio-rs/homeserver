@@ -11,7 +11,7 @@ move = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/debrid-
 
 
 def torrent(name, hash):
-    return {"id": 1, "name": name, "hash": hash, "added": 0, "size": 1}
+    return {"id": 1, "name": name, "hash": hash, "added": 0, "size": 1, "ready": True}
 
 
 def answers(*replies):
@@ -35,12 +35,13 @@ def answers(*replies):
 class PlanTests(unittest.TestCase):
     def test_only_what_the_library_or_a_queue_uses_and_where_each_one_stands(self):
         torbox = [torrent("Pack", "AA"), torrent("Pack", "aa"), torrent("Unused", "BB"), torrent("Queued", "CC"),
-                  torrent("Moved", "DD"), torrent("On RD", "EE"), torrent("Gone", "FF"), torrent("1234", "1234")]
-        found = move["plan"](torbox, {"Pack", "Moved", "On RD", "Gone", "Named by Decypharr"}, {"cc"},
+                  torrent("Moved", "DD"), torrent("On RD", "EE"), torrent("Gone", "FF"), torrent("1234", "1234"),
+                  dict(torrent("Dead", "99"), ready=False)]
+        found = move["plan"](torbox, {"Pack", "Moved", "On RD", "Gone", "Dead", "Named by Decypharr"}, {"cc"},
                              {"1234": {"Named by Decypharr"}}, {}, there={"dd"}, cached={"aa", "bb", "cc", "dd", "1234"},
                              elsewhere={"ee", "aa"})
         self.assertEqual({k: [t["hash"] for t in v] for k, v in found.items()},
-                         {"there": ["DD"], "move": ["AA", "CC", "1234"], "elsewhere": ["EE"], "missing": ["FF"]})
+                         {"there": ["DD"], "move": ["AA", "CC", "1234"], "elsewhere": ["EE"], "missing": ["FF"], "broken": ["99"]})
 
 
 class AddTests(unittest.TestCase):
@@ -63,6 +64,10 @@ class AddTests(unittest.TestCase):
         self.assertTrue(self.add((429, {"error": "RATE_LIMIT_EXCEEDED"}, {"Retry-After": "7"}), {"success": True}))
         self.assertEqual(self.waits, [7])
 
+    def test_a_wait_too_long_stops_instead_of_asking_again_early(self):
+        with self.assertRaises(move["Stop"]):
+            self.add((429, {"error": "RATE_LIMIT_EXCEEDED"}, {"Retry-After": "3600"}))
+
     def test_no_answer_is_tried_again(self):
         self.assertTrue(self.add(TimeoutError(), {"success": True}))
 
@@ -70,6 +75,15 @@ class AddTests(unittest.TestCase):
         for reply in ((400, {"error": "MONTHLY_LIMIT"}, {}), (429, {"error": "COOLDOWN_LIMIT"}, {}), (403, {}, {})):
             with self.assertRaises(move["Stop"]):
                 self.add(reply)
+
+
+class LookTests(unittest.TestCase):
+    def test_a_library_that_cannot_be_read_stops_the_move(self):
+        with self.assertRaises(OSError):
+            move["debrid"]["used_folders"]("/nowhere/library", "/srv/debrid", walk=move["walk"])
+
+    def test_only_finished_torrents_count_as_ready(self):
+        self.assertEqual(move["ready"]([torrent("A", "AA"), dict(torrent("B", "BB"), ready=False)]), {"aa"})
 
 
 class AccountTests(unittest.TestCase):

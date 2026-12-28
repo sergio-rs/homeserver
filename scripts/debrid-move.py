@@ -13,6 +13,8 @@ The key in .env changes only when everything the library needs is in the new acc
 import argparse
 import getpass
 import json
+import os
+import re
 import runpy
 import subprocess
 import sys
@@ -26,6 +28,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 API = "https://api.torbox.app/v1/api"
+KEY = r"[A-Za-z0-9-]{32,64}"
 PACE = 0.5  # seconds between torrents: TorBox allows 300 requests a minute
 PLANS = {0: "free", 1: "Essential", 2: "Pro", 3: "Standard"}
 debrid = runpy.run_path(str(ROOT / "scripts/debrid-cleanup.py"))
@@ -37,20 +40,32 @@ class Stop(Exception):
 
 
 def plan(torbox, used, queued, managed, shown, there, cached, elsewhere):
-    """What the library needs from the old account: {"there", "move", "elsewhere", "missing"}, lists of torrents.
+    """What the library needs from the old account: {"there", "move", "elsewhere", "missing",
+    "broken"}, lists of torrents. Broken: the old account can't play it either, so nothing is lost.
 
     torbox: the old account's torrents; used: the mount folders the library links into; queued: hashes in a queue;
-    managed/shown: Decypharr's names by hash; there: hashes in the new account; cached: hashes TorBox has cached;
-    elsewhere: hashes on Real-Debrid. A hash the old account has twice counts once."""
-    out, seen = {"there": [], "move": [], "elsewhere": [], "missing": []}, set()
+    managed/shown: Decypharr's names by hash; there: hashes ready in the new account; cached: hashes TorBox has cached;
+    elsewhere: hashes ready on Real-Debrid. A hash the old account has twice counts once."""
+    out, seen = {"there": [], "move": [], "elsewhere": [], "missing": [], "broken": []}, set()
     for t in torbox:
         key = t["hash"].lower()
         if key in seen or not (key in queued or debrid["names_of"](t, managed, used, shown=shown)):
             continue
         seen.add(key)
         out["there" if key in there else "move" if key in cached else "elsewhere" if key in elsewhere
-            else "missing"].append(t)
+            else "missing" if t.get("ready") else "broken"].append(t)
     return out
+
+
+def walk(top):
+    """os.walk that fails on a folder it can't read: its links would count as not used."""
+    def fail(error):
+        raise error
+    return os.walk(top, onerror=fail)
+
+
+def ready(torrents):
+    return {t["hash"].lower() for t in torrents if t["ready"]}
 
 
 def account(key, now=None):
@@ -96,7 +111,10 @@ def add(t, key, send=urllib.request.urlopen, sleep=time.sleep):
             except ValueError:
                 why = ""
             if error.code == 429 and why in ("", "RATE_LIMIT_EXCEEDED"):
-                sleep(min(int(error.headers.get("Retry-After") or 30), 120))
+                wait = int(error.headers.get("Retry-After") or 30)
+                if wait > 600:
+                    raise Stop(f"it asks to wait {wait // 60} minutes") from None
+                sleep(wait)
             elif why == "DUPLICATE_ITEM":
                 return True
             elif error.code in (401, 403) or "LIMIT" in why:
@@ -120,6 +138,8 @@ def report(found):
         print(f"Would be lost, neither cached nor on Real-Debrid: {total('missing')}.")
         for t in found["missing"][:25]:
             print(f"  {t['name']}")
+    if found["broken"]:
+        print(f"Not playing from the old account either: {total('broken')}.")
 
 
 def main():
@@ -134,6 +154,8 @@ def main():
            else sys.stdin.readline()).strip()
     if not new or new == old:
         sys.exit("That is the key .env has already." if new else "No key given.")
+    if not re.fullmatch(KEY, new):
+        sys.exit(f"That doesn't look like a TorBox key ({len(new)} characters).")
     user = account(new)
     try:
         same = request(f"{API}/user/me", old)["data"]["id"] == user["id"]
@@ -146,14 +168,20 @@ def main():
 
     token = json.loads((Path(env["APPDATA_DIR"]) / "decypharr/auth.json").read_text())["api_token"]
     decypharr = f"http://{debrid['container_ip']('decypharr')}:8282"
-    used = debrid["used_folders"](env.get("LIBRARY_DIR", "/srv/library"), env.get("DEBRID_MOUNT", "/srv/debrid"))
-    torbox = debrid["torbox_list"](old)
-    known = (used, debrid["queued_hashes"](env), debrid["decypharr_torrents"](decypharr, token),
-             debrid["decypharr_folders"](decypharr, token))
-    cached = cached_hashes(sorted({t["hash"].lower() for t in torbox}), old)
+    library, mount = env.get("LIBRARY_DIR", "/srv/library"), env.get("DEBRID_MOUNT", "/srv/debrid")
     real = env.get("REAL_DEBRID_API_KEY")
-    elsewhere = {t["hash"].lower() for t in debrid["realdebrid_list"](real)} if real else set()
-    look = lambda: plan(torbox, *known, {t["hash"].lower() for t in debrid["torbox_list"](new)}, cached, elsewhere)
+
+    def look():
+        """Where everything stands now: asked again each time, as the library changes during a long move."""
+        used = debrid["used_folders"](library, mount, walk=walk)
+        if not used:
+            sys.exit(f"No link in {library} points into {mount}: is the library's disk mounted?")
+        torbox = debrid["torbox_list"](old)
+        return plan(torbox, used, debrid["queued_hashes"](env), debrid["decypharr_torrents"](decypharr, token),
+                    debrid["decypharr_folders"](decypharr, token), ready(debrid["torbox_list"](new)),
+                    cached_hashes(sorted({t["hash"].lower() for t in torbox}), old),
+                    ready(debrid["realdebrid_list"](real)) if real else set())
+
     found = look()
     report(found)
     if not args.move:
@@ -171,7 +199,11 @@ def main():
         if n % 50 == 0:
             print(f"  {n} of {len(todo)}", flush=True)
         time.sleep(PACE)
-    found = look()  # what the new account says it has, not what was asked for
+    for _ in range(10):  # TorBox checks a new torrent for a moment before it's ready
+        if ready(debrid["torbox_list"](new)) >= {t["hash"].lower() for t in todo}:
+            break
+        time.sleep(15)
+    found = look()  # what the new account has ready, not what was asked for
     report(found)
     if args.limit is not None:
         print("A trial: .env keeps the old key.")

@@ -60,7 +60,7 @@ torbox-key: ## Store the TorBox API key in .env (input hidden)
 	@./scripts/debrid-key.sh torbox
 
 torbox-move: ## Say what the library needs moved to another TorBox account; MOVE=1 moves it and changes the key
-	@./scripts/debrid-move.py $(if $(MOVE),--move) $(if $(LIMIT),--limit $(LIMIT))
+	@./scripts/debrid-move.py $(if $(filter 1,$(MOVE)),--move) $(if $(LIMIT),--limit $(LIMIT))
 
 debrid-cleanup: ## List debrid torrents nothing in the library uses; DELETE=1 deletes them
 	@./scripts/debrid-cleanup.py $(if $(DELETE),--delete) $(if $(ALL),--all)

@@ -129,7 +129,8 @@ def torbox_list(key):
         page = request(f"https://api.torbox.app/v1/api/torrents/mylist?bypass_cache=true&limit=1000&offset={offset}",
                        key)["data"] or []
         found += [{"id": t["id"], "name": t["name"], "hash": t["hash"], "added": added(t.get("created_at")),
-                   "size": t.get("size"), "folders": folders_of(t.get("files") or [])} for t in page]
+                   "size": t.get("size"), "ready": bool(t.get("download_finished") and t.get("download_present")),
+                   "folders": folders_of(t.get("files") or [])} for t in page]
         offset += len(page)
         if len(page) < 1000:
             return found
@@ -150,7 +151,7 @@ def realdebrid_list(key):
     while True:
         items = request(f"https://api.real-debrid.com/rest/1.0/torrents?limit=2500&page={page}", key) or []
         found += [{"id": t["id"], "name": t["filename"], "hash": t["hash"], "added": added(t.get("added")),
-                   "size": t.get("bytes")} for t in items]
+                   "size": t.get("bytes"), "ready": t.get("status") == "downloaded"} for t in items]
         page += 1
         if len(items) < 2500:
             return found
