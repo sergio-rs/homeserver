@@ -13,9 +13,9 @@
 │ ▼ Subtitles  needs Downloads        │ │ ● Lists                             │ │ ● File sync                         │
 │ ● Music                             │ │ ○ Documents  off                    │ │ ○ Files  off                        │
 │ ○ Music requests  off               │ │ ○ Calendar  off                     │ │ ○ Ad blocking  off                  │
-│ ○ Books & manga  off                │ ╰─────────────────────────────────────╯ │ ● Alerts                            │
-╰─────────────────────────────────────╯ ╭─ ● Money ───────────────────── 1/1 ─╮ │ ● Monitoring                        │
-                                        │ ● Finances                          │ │ ● Backups                           │
+│ ○ Friends  off                      │ ╰─────────────────────────────────────╯ │ ● Alerts                            │
+│ ○ Books & manga  off                │ ╭─ ● Money ───────────────────── 1/1 ─╮ │ ● Monitoring                        │
+╰─────────────────────────────────────╯ │ ● Finances                          │ │ ● Backups                           │
                                         ╰─────────────────────────────────────╯ │ ○ CI  off                           │
                                                                                 ╰─────────────────────────────────────╯
 ╭─ Depends on ─────────────────────────────────────────────────────────────────────────────────────────────────────────╮

@@ -1,0 +1,56 @@
+# Module manifest, read by ./homeserver (docs/cli.md#module-manifests).
+title = "Friends"
+icon = "👋"
+group = "Films, series and music"
+tagline = "Friends ask for access in a form, and you approve it from your phone"
+summary = "Send a friend a link. They choose films and series, asking for new titles, or books and manga; you approve all or part, and the server makes their accounts and shows them the steps. Everything goes through Tailscale: only the form is on the internet."
+opt_in = true
+recommends = ["media"]
+dirs = ["${APPDATA_DIR}/friends/accounts", "${APPDATA_DIR}/friends/links", "${APPDATA_DIR}/friends/invites", "${APPDATA_DIR}/friends/requests", "${APPDATA_DIR}/friends/decisions", "${APPDATA_DIR}/friends/people", "${APPDATA_DIR}/friends/results"]
+urls = ["https://friends.${TS_TAILNET}"]
+signin = "No sign-in: Tailscale says who you are, and only FRIENDS_OWNER gets in. Before the first friend, do the two steps in Tailscale's admin page that docs/runbook.md describes under Friends."
+
+[[ask]]
+key = "FRIENDS_OWNER"
+label = "The name you sign in to Tailscale with"
+help = "Only this account can open the page where you approve friends. It is your email, or for a GitHub account your-name@github."
+link = "https://login.tailscale.com/admin/users"
+steps = ["Find yourself in the list and copy the name under yours"]
+example = "you@example.com"
+later = "Without it, the page lets nobody in."
+optional = true
+
+[[ask]]
+key = "FRIENDS_INVITE_JELLYFIN"
+label = "Tailscale's invite link for jellyfin"
+help = "Each friend you approve opens this link to get the jellyfin machine, and only that one, in their own Tailscale."
+link = "https://login.tailscale.com/admin/machines"
+steps = ["In the row of jellyfin, open the ... menu and choose Share", "Turn on Reusable link and copy the link"]
+later = "Without it, films and series aren't offered."
+optional = true
+
+[[ask]]
+key = "FRIENDS_INVITE_REQUESTS"
+label = "Tailscale's invite link for requests"
+help = "The same for Seerr, where they ask for new titles. Leave it empty if you don't offer that."
+link = "https://login.tailscale.com/admin/machines"
+steps = ["In the row of requests, open the ... menu and choose Share", "Turn on Reusable link and copy the link"]
+later = "Without it, asking for titles isn't offered."
+optional = true
+
+[[ask]]
+key = "FRIENDS_INVITE_KAVITA"
+label = "Tailscale's invite link for kavita"
+help = "The same for Kavita, the books and manga. Leave it empty if you don't offer that."
+link = "https://login.tailscale.com/admin/machines"
+steps = ["In the row of kavita, open the ... menu and choose Share", "Turn on Reusable link and copy the link"]
+later = "Without it, books and manga aren't offered."
+optional = true
+
+# What ./homeserver panel shows for this module (docs/cli.md, "The status board").
+[[parts]]
+id = "friends"
+group = "Media"
+name = "Friends"
+containers = ["friends-join", "friends-admin"]
+needs = ["network", "player"]

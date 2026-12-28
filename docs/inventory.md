@@ -6,7 +6,7 @@ This page lists every module, container, network, open port and shared folder. `
 
 ## Modules
 
-The server is made of 20 modules, 58 containers in all. A module runs when it is chosen, with the ones it needs. `core` always runs.
+The server is made of 21 modules, 60 containers in all. A module runs when it is chosen, with the ones it needs. `core` always runs.
 
 | Module | Name | What it does | Needs | Containers |
 |---|---|---|---|---|
@@ -15,6 +15,7 @@ The server is made of 20 modules, 58 containers in all. A module runs when it is
 | [`automation`](#automation) | Requests | Ask for a title, the server looks for it. | `media` | 16 |
 | [`music`](#music) | Music | Your own Spotify, for the music you have. |  | 1 |
 | [`music-requests`](#music-requests) | Music requests | Ask for a song or an album, and it lands in your music. | `music` | 3 |
+| [`friends`](#friends) | Friends | Friends ask for access in a form, and you approve it from your phone. |  | 2 |
 | [`reading`](#reading) | Books & manga | Your books and manga on your phone, Kindle, or Kobo. |  | 4 |
 | [`vault`](#vault) | Passwords | All your passwords, safe on every device. |  | 2 |
 | [`photos`](#photos) | Photos | Your photos, searchable like Google Photos. |  | 4 |
@@ -73,15 +74,17 @@ flowchart LR
   n15["<b>Music requests</b><br/>soulbeet<br/>slskd<br/>music-share"]
   n16["<b>Music</b><br/>navidrome"]
   n15 --> n16
-  n17["<b>Daily copy</b><br/>vaultwarden-backup"]
-  n18["<b>Vault</b><br/>vaultwarden"]
-  n17 --> n18
-  n19["<b>Finances</b><br/>sure-web<br/>sure-worker<br/>sure-postgres<br/>sure-redis<br/>sure-backup<br/>sure-schedule<br/>sure-statements"]
-  n20{{"Enable Banking"}}
-  n19 --> n20
-  n21["<b>CI</b><br/>ci-runner<br/>ci-runner-2"]
-  n22{{"GitHub"}}
-  n21 --> n22
+  n17["<b>Friends</b><br/>friends-join<br/>friends-admin"]
+  n17 --> n2
+  n18["<b>Daily copy</b><br/>vaultwarden-backup"]
+  n19["<b>Vault</b><br/>vaultwarden"]
+  n18 --> n19
+  n20["<b>Finances</b><br/>sure-web<br/>sure-worker<br/>sure-postgres<br/>sure-redis<br/>sure-backup<br/>sure-schedule<br/>sure-statements"]
+  n21{{"Enable Banking"}}
+  n20 --> n21
+  n22["<b>CI</b><br/>ci-runner<br/>ci-runner-2"]
+  n23{{"GitHub"}}
+  n22 --> n23
 ```
 
 Almost every part also needs **Private network** (`tsdproxy`, `monitoring-docker-proxy`), which gives each app its address, so the diagram leaves it out. These need nothing else: Ad blocking, Alerts, Backups, Books & manga, Calendar, Documents, File sync, Files, Gallery, Home automation, Home page, Lists, Monitoring.
@@ -124,7 +127,7 @@ flowchart LR
 
 `uptime-kuma` is on 7 networks, so the diagram leaves it out: `backups`, `documents`, `finance`, `photos`, `proxy`, `soulseek`, `vault`.
 
-No container joins these to another network: `ci-jobs`, `ci-jobs-2`, `ci-register`, `emule`, `monitoring`.
+No container joins these to another network: `ci-jobs`, `ci-jobs-2`, `ci-register`, `emule`, `friends-admin`, `friends-join`, `monitoring`.
 
 A container on `host` has no network of its own. It uses the server's, so it can reach every container and every port that answers on the server alone.
 
@@ -148,6 +151,8 @@ A container on `host` has no network of its own. It uses the server's, so it can
 | `ci-register` | Yes | ci-runner: `ci-runner-register` |
 | `egress` | Yes | automation: `agent-egress` |
 | `emule` | Yes | automation: `amule` |
+| `friends-admin` | No | friends: `friends-admin` |
+| `friends-join` | No | friends: `friends-join` |
 | `monitoring` | Yes | core: `monitoring-docker-proxy` |
 | `host` | The server's own | core: `tsdproxy`<br/>ops: `beszel-agent` |
 
@@ -237,6 +242,7 @@ flowchart LR
 | `ANIME_DIR` | `bazarr`, `sonarr` | `jellyfin` |
 | `APPDATA_DIR/arr-recovery` | `arr-recovery` | `torznab-torrentio` |
 | `APPDATA_DIR/beszel/socket` | `beszel`, `beszel-agent` |  |
+| `APPDATA_DIR/friends/invites` | `friends-admin` | `friends-join` |
 | `APPDATA_DIR/sure/statements` | `sure-schedule`, `sure-statements` |  |
 | `APPDATA_DIR/sure/storage` | `sure-backup`, `sure-schedule`, `sure-web`, `sure-worker` |  |
 | `APPDATA_DIR/tsdproxy/authkey` |  | `kavita-tailscale`, `tsdproxy`, `warp-exit` |
@@ -312,6 +318,15 @@ Music requests. Ask for a song or an album, and it lands in your music.
 | `music-share` | `python` | `music-share` | `proxy` | `APPDATA_DIR/music-sync/inbox` | `APPDATA_DIR/music-sync`<br/>`services/music-share` |
 | `slskd` | `slskd/slskd` |  | `soulseek` | `APPDATA_DIR/slskd`<br/>`SOULBEET_DOWNLOADS_DIR` | `SOULSEEK_SHARE_DIR` |
 | `soulbeet` | `docker.io/docccccc/soulbeet` | `soulbeet` | `proxy`, `soulseek` | `APPDATA_DIR/soulbeet`<br/>`MUSIC_SOULBEET_DIR`<br/>`SOULBEET_DOWNLOADS_DIR` | `services/soulbeet` |
+
+### friends
+
+Friends. Friends ask for access in a form, and you approve it from your phone.
+
+| Container | Image | Address | Networks | Writes | Only reads |
+|---|---|---|---|---|---|
+| `friends-admin` | `python` | `friends` | `friends-admin` | `APPDATA_DIR/friends/decisions`<br/>`APPDATA_DIR/friends/invites`<br/>`APPDATA_DIR/friends/links` | `APPDATA_DIR/friends/people`<br/>`services/friends` |
+| `friends-join` | `python` | `join` | `friends-join` | `APPDATA_DIR/friends/requests` | `APPDATA_DIR/friends/invites`<br/>`APPDATA_DIR/friends/results`<br/>`services/friends` |
 
 ### reading
 

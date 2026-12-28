@@ -1423,7 +1423,7 @@ class PresetTests(unittest.TestCase):
     def test_a_preset_name_stands_for_its_modules(self):
         chosen, extras = hs["parse_selection"](["jellyfin", "finance"], MODULES, self.PRESETS)
         self.assertEqual(chosen, {"media", "finance"})
-        self.assertEqual(hs["parse_selection"](["everything"], MODULES, self.PRESETS)[0], set(MODULES) - {"ci-runner", "dns", "music-requests"})
+        self.assertEqual(hs["parse_selection"](["everything"], MODULES, self.PRESETS)[0], set(MODULES) - {"ci-runner", "dns", "friends", "music-requests"})
         self.assertEqual(hs["parse_selection"](["ci-runner"], MODULES, self.PRESETS)[0], {"ci-runner"})
         self.assertEqual(hs["parse_selection"](["custom"], MODULES, self.PRESETS)[0], set())
 
