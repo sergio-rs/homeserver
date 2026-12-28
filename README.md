@@ -27,15 +27,13 @@ This is the server of my own home. It runs on a laptop that stays on, with most 
 | **Films and series on the phone:** a Jellyfin app (here Streamyfin) carries on where the TV stopped. The key in the status bar is Tailscale. | **The server's messages** (ntfy): a topic for each kind of message. | **The home** (Home Assistant): the same dashboards as in the browser, and the phone's sensors for automations. |
 
 - **The phone.** [docs/phone.md](docs/phone.md) has the app for each module, on Android and iPhone, what to enter in it and how to check it. With an Android phone plugged in over USB, `./homeserver phone install` installs the ones that are on F-Droid and says what to do in each.
-- **The computer.** Every app opens in a browser at its address. Each app also has an API, so a desktop can show the server without a browser.
+- **The computer.** Every app opens in a browser at its address. Each app also has an API, so a desktop can show the server without a browser. The four cards below are from [dots](https://github.com/sergio-rs/dots), my desktop for Arch Linux, which puts the server's films, music, books, photos and home in its bar.
 - **The e-readers.** A Kobo and a Kindle run KOReader, which downloads from Kavita over the home network and keeps your page in sync. See [Books and manga](docs/apps.md#books-and-manga-kavita).
 - **The TV.** A Jellyfin app on the TV, signed in with your Jellyfin user.
 
 
 <details>
 <summary>The server on a desktop, in four cards</summary>
-
-They come from a separate desktop project, not from this repo.
 
 | | |
 |---|---|
