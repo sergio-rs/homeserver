@@ -1,0 +1,87 @@
+"""scripts/debrid-move.py: the library's TorBox torrents go to the new account before the key changes."""
+import io
+import json
+import runpy
+import unittest
+import urllib.error
+from email.message import Message
+from pathlib import Path
+
+move = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/debrid-move.py"))
+
+
+def torrent(name, hash):
+    return {"id": 1, "name": name, "hash": hash, "added": 0, "size": 1}
+
+
+def answers(*replies):
+    """A urlopen that gives each reply in turn: a dict is a success, (code, body, headers) an HTTP error."""
+    replies, asked = list(replies), []
+
+    def send(request, timeout):
+        asked.append(request)
+        reply = replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        if isinstance(reply, dict):
+            return io.BytesIO(json.dumps(reply).encode())
+        headers = Message()
+        for key, value in reply[2].items():
+            headers[key] = value
+        raise urllib.error.HTTPError(request.full_url, reply[0], "", headers, io.BytesIO(json.dumps(reply[1]).encode()))
+    return send, asked
+
+
+class PlanTests(unittest.TestCase):
+    def test_only_what_the_library_or_a_queue_uses_and_where_each_one_stands(self):
+        torbox = [torrent("Pack", "AA"), torrent("Pack", "aa"), torrent("Unused", "BB"), torrent("Queued", "CC"),
+                  torrent("Moved", "DD"), torrent("On RD", "EE"), torrent("Gone", "FF"), torrent("1234", "1234")]
+        found = move["plan"](torbox, {"Pack", "Moved", "On RD", "Gone", "Named by Decypharr"}, {"cc"},
+                             {"1234": {"Named by Decypharr"}}, {}, there={"dd"}, cached={"aa", "bb", "cc", "dd", "1234"},
+                             elsewhere={"ee", "aa"})
+        self.assertEqual({k: [t["hash"] for t in v] for k, v in found.items()},
+                         {"there": ["DD"], "move": ["AA", "CC", "1234"], "elsewhere": ["EE"], "missing": ["FF"]})
+
+
+class AddTests(unittest.TestCase):
+    def add(self, *replies):
+        send, self.asked = answers(*replies)
+        self.waits = []
+        return move["add"](torrent("A & B", "AB12"), "key", send=send, sleep=self.waits.append)
+
+    def test_it_asks_only_for_cached_torrents(self):
+        self.assertTrue(self.add({"success": True}))
+        body = self.asked[0].data.decode()
+        self.assertIn("magnet:?xt=urn:btih:ab12&dn=A%20%26%20B", body)
+        self.assertRegex(body, r'name="add_only_if_cached"\r\n\r\ntrue')
+
+    def test_one_already_there_counts_and_one_not_cached_does_not(self):
+        self.assertTrue(self.add((400, {"error": "DUPLICATE_ITEM"}, {})))
+        self.assertFalse(self.add((400, {"error": "DOWNLOAD_NOT_CACHED"}, {})))
+
+    def test_it_waits_as_long_as_torbox_says(self):
+        self.assertTrue(self.add((429, {"error": "RATE_LIMIT_EXCEEDED"}, {"Retry-After": "7"}), {"success": True}))
+        self.assertEqual(self.waits, [7])
+
+    def test_no_answer_is_tried_again(self):
+        self.assertTrue(self.add(TimeoutError(), {"success": True}))
+
+    def test_a_limit_of_the_plan_or_a_refused_key_stops_everything(self):
+        for reply in ((400, {"error": "MONTHLY_LIMIT"}, {}), (429, {"error": "COOLDOWN_LIMIT"}, {}), (403, {}, {})):
+            with self.assertRaises(move["Stop"]):
+                self.add(reply)
+
+
+class AccountTests(unittest.TestCase):
+    def test_an_account_without_a_plan_running_is_refused(self):
+        for user in ({"plan": 0, "premium_expires_at": "2099-01-01T00:00:00Z"}, {"plan": 1, "premium_expires_at": None},
+                     {"plan": 1, "premium_expires_at": "2026-01-01T00:00:00Z"}):
+            glob = move["account"].__globals__
+            before, glob["request"] = glob["request"], lambda *a, user=user: {"data": user}
+            self.addCleanup(glob.__setitem__, "request", before)
+            with self.assertRaises(SystemExit):
+                move["account"]("key")
+
+
+if __name__ == "__main__":
+    unittest.main()
