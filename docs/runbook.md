@@ -1673,8 +1673,10 @@ Don't give the server the Google access itself: it could then delete the copies.
   upload. rclone answers in rest-server's place, append-only too.
 - **An OAuth client of your own**, since rclone's shared one is being retired. In the
   [Google Cloud console](https://console.cloud.google.com/): make a project, enable the Google Drive API,
-  set the consent screen up for external users, **publish the app** ("In production"; in "Testing" the
-  access ends after 7 days), and create a client of the type "Desktop app". Then, from your own computer,
+  set the consent screen up for external users, fill in its "Branding" page, **publish the app** ("In production"; in "Testing" the
+  access ends after 7 days), and create a client of the type "Desktop app". "Branding" wants
+  a home page and a privacy page before it lets you publish: this repository's address and that of
+  [backup-privacy.md](backup-privacy.md) do, with `github.com` as the authorized domain. Then, from your own computer,
   `scripts/offsite-host.sh cloud-login USER@HOST` asks for its ID and secret and shows a link to open in
   your browser. The access is to the files rclone makes, not to the rest of your Drive.
 - Steps 2 to 6 are the same.
