@@ -116,6 +116,43 @@ class PageTests(unittest.TestCase):
         self.open(user="ana", service=["films", "books"])
         self.assertEqual(got(self.data, "requests", CODE)["services"], ["books"])
 
+    def test_one_service_alone_needs_no_choosing(self):
+        self.invite()
+        (self.data / "results/setup.json").write_text('{"missing": ["films", "requests"]}')
+        body = self.open()[1]
+        self.assertNotIn("checkbox", body)
+        self.assertIn('type="hidden" name="service" value="books"', body)
+
+    def test_asking_for_titles_is_not_offered_without_films(self):
+        self.invite()
+        (self.data / "results/setup.json").write_text('{"missing": ["films"]}')
+        self.assertNotIn('value="requests"', self.open()[1])
+        (self.data / "results/setup.json").write_text('{"missing": ["films", "books"]}')
+        self.assertEqual(self.open()[0], 404)
+
+    def test_each_password_says_if_it_expired(self):
+        self.invite()
+        now = time.time()
+        put(self.data, "results", CODE, {"state": "ready", "box": page["seal"](CODE, {
+            "user": "ana", "services": ["films", "books"], "passwords": {"films": "old-one", "books": "new-one"},
+            "until": {"films": now - 1, "books": now + 60}, "invites": {"films": SHARE, "books": SHARE}})})
+        body = self.open()[1]
+        self.assertEqual((body.count(page["T"]["expired"]), body.count("••••••••")), (1, 1))
+
+    def test_your_welcome_is_shown_as_text_and_only_with_a_link(self):
+        self.invite()
+        G["TEXT"] = "Come <b>aboard</b>"
+        self.addCleanup(G.update, TEXT="")
+        self.assertIn("Come &lt;b&gt;aboard&lt;/b&gt;", self.open()[1])
+        self.assertNotIn("aboard", self.ask("/")[1])
+
+    def test_the_page_looks_again_by_itself_only_while_something_is_coming(self):
+        self.invite()
+        put(self.data, "requests", CODE, {"user": "ana", "services": ["books"]})
+        for state, live in (("waiting", True), ("working", True), ("no", False), ("gone", False)):
+            put(self.data, "results", CODE, {"state": state})
+            self.assertEqual("data-live" in self.open()[1], live, state)
+
     def test_a_bad_answer_is_explained_and_not_kept(self):
         self.invite()
         for fields in ({"user": "a b", "service": ["films"]}, {"user": "../x", "service": ["films"]}, {"user": "José", "service": ["films"]},
