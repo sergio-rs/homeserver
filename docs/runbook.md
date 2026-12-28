@@ -476,7 +476,9 @@ sudo scripts/bootstrap-host.sh     # once: the timer that makes the accounts
 ```
 
 **Its name and welcome.** `FRIENDS_NAME` is the title of the form and `FRIENDS_TEXT` your own line under
-it, such as what's inside. Only someone with an invite link sees them.
+it, such as what's inside. Only someone with an invite link sees them. Each page is in English or Spanish, whichever the
+browser asks for first, and in English if it asks for neither. A chat's preview of the link says no language, so it's in
+`MEDIA_LANGUAGE`. Your line stays as you wrote it.
 
 **Inviting someone.** On your page, write who it's for and send the link. It is for one person and works
 for 14 days until it's filled in. Afterwards it is where they find their steps, so whoever has it can see

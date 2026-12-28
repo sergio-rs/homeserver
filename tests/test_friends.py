@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -219,6 +220,24 @@ class PageTests(unittest.TestCase):
         self.assertRegex(body, r'value="books" disabled')
         self.assertEqual(self.press(action="allow", service="films")[0], 303)
         self.assertEqual(got(self.data, "decisions", CODE), {"services": ["films"]})
+
+    def test_each_page_speaks_the_browsers_language(self):
+        self.invite()
+        en, es = page["EN"], page["ES"]
+        for accept, words in (("es-ES,es;q=0.9,en;q=0.8", es), ("en-GB,en;q=0.9,es;q=0.8", en), ("gl,es;q=0.9,en;q=0.8", es), ("en;q=0.1, es;q=0.5", es),
+                              ("es;q=0,en", en), ("fr-FR,fr;q=0.9", en), ("*", en), ("es;q=x", en), (";;,,q", en),
+                              ("fr,\tes;q=0.9", es), ("en;q=0.9,es;q=1.1", en)):
+            with self.subTest(accept):
+                self.assertIn(words["send"], self.ask("/", {"code": CODE}, Accept_Language=accept)[1])
+                body = self.ask("/", Accept_Language=accept)[1]
+                self.assertIn(page["e"](words["nothing"]), body)
+                self.assertIn(f'<html lang="{"es" if words is es else "en"}">', body)
+        for words in (es, en):  # a chat's preview says no language
+            with unittest.mock.patch.object(type(page["T"]), "words", words):
+                self.assertIn(words["invite"], self.ask("/")[1])
+        G["ROLE"] = "admin"
+        self.assertIn(es["title_admin"], self.ask("/", Accept_Language="es", X_TSDProxy_Username=OWNER)[1])
+        self.assertIn(en["title_admin"], self.ask("/", Accept_Language="en", X_TSDProxy_Username=OWNER)[1])
 
     def test_with_one_service_your_page_has_no_boxes(self):
         self.person(asked=["books"])
