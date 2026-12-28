@@ -120,7 +120,7 @@ class PageTests(unittest.TestCase):
         self.invite()
         (self.data / "results/setup.json").write_text('{"missing": ["films", "requests"]}')
         body = self.open()[1]
-        self.assertNotIn("checkbox", body)
+        self.assertNotIn('type="checkbox"', body)
         self.assertIn('type="hidden" name="service" value="books"', body)
 
     def test_asking_for_titles_is_not_offered_without_films(self):
@@ -219,6 +219,37 @@ class PageTests(unittest.TestCase):
         self.assertRegex(body, r'value="books" disabled')
         self.assertEqual(self.press(action="allow", service="films")[0], 303)
         self.assertEqual(got(self.data, "decisions", CODE), {"services": ["films"]})
+
+    def test_with_one_service_your_page_has_no_boxes(self):
+        self.person(asked=["books"])
+        (self.data / "people/setup.json").write_text('{"missing": ["films", "requests"]}')
+        body = self.yours()[1]
+        self.assertNotIn('type="checkbox"', body)
+        self.assertIn('type="hidden" name="service" value="books"', body)
+        put(self.data, "people", CODE, {"user": "ana", "asked": ["books"], "state": "ready", "services": ["books"]})
+        body = self.yours()[1]
+        self.assertNotIn('value="allow"', body)
+        self.assertIn('value="none"', body)
+
+    def boxes(self):
+        """What the first card would send: the ticked boxes that aren't disabled."""
+        return re.findall(r'value="(films|requests|books)" checked>', self.yours()[1])
+
+    def test_a_ticked_box_is_always_one_that_can_be_sent(self):
+        everything = ["films", "requests", "books"]
+        self.person(asked=everything)
+        (self.data / "people/setup.json").write_text('{"missing": ["films"]}')
+        self.assertEqual(self.boxes(), ["books"])
+        self.assertNotRegex(self.yours()[1], "checked disabled")
+        self.person(state="ready", services=["films"], error="down", wanted=everything)
+        (self.data / "people/setup.json").write_text('{"missing": ["films", "books"]}')
+        self.assertEqual(self.boxes(), ["films", "requests"])
+        self.assertNotRegex(self.yours()[1], "checked disabled")
+
+    def test_a_link_without_a_name_doesnt_break_your_page(self):
+        self.invite()
+        put(self.data, "links", CODE, {"code": CODE, "label": "", "created": time.time()})
+        self.assertEqual(self.yours()[0], 200)
 
     def test_nothing_ticked_is_not_a_removal(self):
         self.person()

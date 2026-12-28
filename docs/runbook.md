@@ -476,7 +476,7 @@ sudo scripts/bootstrap-host.sh     # once: the timer that makes the accounts
 ```
 
 **Its name and welcome.** `FRIENDS_NAME` is the title of the form and `FRIENDS_TEXT` your own line under
-it. Only someone with an invite link sees them.
+it, such as what's inside. Only someone with an invite link sees them.
 
 **Inviting someone.** On your page, write who it's for and send the link. It is for one person and works
 for 14 days until it's filled in. Afterwards it is where they find their steps, so whoever has it can see
@@ -490,7 +490,7 @@ just by signing in: import other people yourself, in Seerr's Users. In Kavita,
 they read and download. `FRIENDS_JELLYFIN_LIBRARIES` and `FRIENDS_KAVITA_LIBRARIES` limit which
 libraries they see. Changing these is for the friends you approve from then on.
 
-**Changing or removing.** Tick or untick on your page. **Remove access** deletes the accounts this made,
+**Changing or removing.** On your page, under **Change what they have**, when you offer more than one thing. **Remove access** deletes the accounts this made,
 and only those. The machine stays in their Tailscale, with nothing they can open: to take it away too,
 Machines → **⋯** → **Share…** and remove them there.
 

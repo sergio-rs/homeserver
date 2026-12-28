@@ -53,32 +53,31 @@ EN = {
     "films_app": "Jellyfin", "requests_app": "Seerr", "books_app": "Kavita",
     "requests_hint": "Needs films and series: it's the same account",
     "invite": "You have an invitation", "invite_text": "Open it to see what's inside.",
-    "lead": "You've been invited. Choose a user name and ask for access.",
-    "films_text": "To watch on your phone, computer or TV", "requests_text": "If something is missing, ask for it", "books_text": "To read on your phone, tablet or computer",
-    "stage1": "Ask", "stage2": "Get a yes", "stage3": "Come in", "person": "A person answers, and you'll see it at this same link.",
-    "user": "The user name you want", "user_hint": "3 to 20 letters or numbers, no spaces or accents",
-    "what": "What you'd like", "send": "Ask for access", "bad_user": "That user name can't be used: 3 to 20 letters or numbers, no spaces or accents.",
+    "lead": "You're invited.",
+    "user": "Choose a user name", "user_hint": "3 to 20 letters or numbers, no spaces or accents",
+    "send": "Ask for access", "bad_user": "That user name can't be used: 3 to 20 letters or numbers, no spaces or accents.",
     "bad_what": "Choose at least one thing.",
-    "waiting": "Request sent", "waiting_text": "Now it's up to the person who invited you. Keep this link: when they say yes, the steps to get in will be here.",
-    "live": "This page updates by itself.", "copy_link": "Copy the link",
-    "working": "They said yes", "working_text": "Your access is being made. It usually takes a minute.",
-    "no": "This time it's a no", "no_text": "The request wasn't accepted. If you think it's a mistake, talk to the person who invited you.",
-    "gone": "This access is closed", "gone_text": "It's no longer active. If you want to come back, ask the person who invited you.",
-    "ready": "You're in", "ready_text": "Three steps, only the first time.", "step1": "Install Tailscale and sign in",
-    "step1_text": "It's the private network everything goes through. It's free: create your own account, with Google or Apple for example.",
-    "step2": "Accept the invitation", "step2_text": "Open it on the device where you signed in to Tailscale. If Tailscale asks you some questions first, answer them, come back here and press Accept again.",
-    "step2_all": "Accept the invitations", "step2_text_all": "Accept each one on the device where you signed in to Tailscale. If Tailscale asks you some questions first, answer them, come back here and press Accept again.",
-    "step3": "Open and sign in", "step3_text": "Tailscale has to be on while you use them.",
+    "waiting": "Request sent", "waiting_text": "Keep this link: the steps to get in will be here.",
+    "copy_link": "Copy the link",
+    "working": "They said yes", "working_text": "Getting your access ready…",
+    "no": "This time it's a no", "no_text": "Your request wasn't accepted.",
+    "gone": "This access is closed", "gone_text": "Ask the person who invited you if you want to come back.",
+    "ready": "You're in", "step1": "Install Tailscale",
+    "step1_text": "It's free. Sign in with Google or Apple, for example.",
+    "step2": "Accept the invitation", "step2_text": "If Tailscale asks you some questions first, answer them and press Accept again.",
+    "step2_all": "Accept the invitations", "step2_text_all": "Accept each one. If Tailscale asks you some questions first, answer them and press Accept again.",
+    "step3": "Come in", "step3_text": "With Tailscale on.",
     "accept": "Accept", "open": "Open", "your_user": "User", "password": "Password", "same": "the same as for films and series",
-    "get": "Get Tailscale", "copy_password": "Copy the password", "show": "Show my password", "show_text": "Save it: it disappears from here after a week.",
+    "get": "Get Tailscale", "copy_password": "Copy the password", "show": "Show my password", "show_text": "It disappears from here after a week.",
     "expired": "Not shown any more. Ask the person who invited you for a new one.",
     "a_films": "On a phone or TV, use the Jellyfin app with this address.",
-    "a_requests": "Choose “Use your Jellyfin account”.", "a_books": "It works in the browser. Add it to your home screen to keep it at hand.",
-    "nothing": "There's nothing here", "nothing_text": "Check that the link is complete, or ask for a new one.",
-    "title_admin": "Friends", "new": "Invite someone", "who": "Who is it for?", "make": "Make a link", "copy": "Copy", "copied": "Copied", "share": "Send",
-    "pending": "Waiting for you", "approve": "Approve", "decline": "Decline", "sent": "Links not used yet", "valid": "valid until", "cancel": "Cancel",
+    "a_requests": "Choose “Use your Jellyfin account”.",
+    "nothing": "There's nothing here", "nothing_text": "Check the link, or ask for a new one.",
+    "title_admin": "Friends", "new": "Invite someone", "make": "Make a link", "copy": "Copy", "copied": "Copied", "share": "Send",
+    "pending": "Waiting for you", "change": "Change what they have", "admin_text": "Send a link to people you know.",
+    "approve": "Approve", "decline": "Decline", "sent": "Links not used yet", "valid": "valid until", "cancel": "Cancel",
     "friends": "Have access", "save": "Save", "remove": "Remove access", "sure": "Their accounts are deleted, with what they had watched and read.", "yes_remove": "Yes, remove",
-    "doing": "Being done, about a minute", "failed": "Didn't work", "retry": "Try again", "as": "user", "none": "Nobody yet.",
+    "doing": "Being done, about a minute", "failed": "Didn't work", "retry": "Try again", "as": "user",
     "loading": "Opening your invite…", "script": "This page needs JavaScript.", "error": "Something went wrong. Try again.",
     "not_you": "This page isn't yours", "not_you_text": "You're here as {}. If this server is yours, save that name on it with ./homeserver env set FRIENDS_OWNER - and run ./homeserver up.", "nobody": "nobody Tailscale knows",
     "setup": "Before the first friend", "setup_text": "A service is offered once it has its Tailscale invite link (docs/runbook.md, “Friends”). None of these has one:",
@@ -88,32 +87,31 @@ ES = {
     "films_app": "Jellyfin", "requests_app": "Seerr", "books_app": "Kavita",
     "requests_hint": "Necesita películas y series: es la misma cuenta",
     "invite": "Tienes una invitación", "invite_text": "Ábrela para ver qué hay dentro.",
-    "lead": "Alguien te ha invitado. Elige un nombre de usuario y pide acceso.",
-    "films_text": "Para ver en el móvil, el ordenador o la tele", "requests_text": "Si falta algo, pídelo", "books_text": "Para leer en el móvil, la tablet o el ordenador",
-    "stage1": "Pides acceso", "stage2": "Te dicen que sí", "stage3": "Entras", "person": "Te responde una persona y lo verás en este mismo enlace.",
-    "user": "El nombre de usuario que quieres", "user_hint": "De 3 a 20 letras o números, sin espacios ni acentos",
-    "what": "Lo que te interesa", "send": "Pedir acceso", "bad_user": "Ese nombre de usuario no vale: de 3 a 20 letras o números, sin espacios ni acentos.",
+    "lead": "Te han invitado.",
+    "user": "Elige tu nombre de usuario", "user_hint": "De 3 a 20 letras o números, sin espacios ni acentos",
+    "send": "Pedir acceso", "bad_user": "Ese nombre de usuario no vale: de 3 a 20 letras o números, sin espacios ni acentos.",
     "bad_what": "Elige al menos una cosa.",
-    "waiting": "Solicitud enviada", "waiting_text": "Ahora le toca a quien te invitó. Guarda este enlace: cuando te diga que sí, aquí tendrás los pasos para entrar.",
-    "live": "Esta página se actualiza sola.", "copy_link": "Copiar el enlace",
-    "working": "Te han dicho que sí", "working_text": "Estamos preparando tu acceso. Suele tardar un minuto.",
-    "no": "Esta vez no ha podido ser", "no_text": "La solicitud no se ha aceptado. Si crees que es un error, habla con quien te invitó.",
-    "gone": "Este acceso está cerrado", "gone_text": "Ya no está activo. Si quieres volver, díselo a quien te invitó.",
-    "ready": "Ya puedes entrar", "ready_text": "Son tres pasos, y solo la primera vez.", "step1": "Instala Tailscale e inicia sesión",
-    "step1_text": "Es la red privada por la que va todo. Es gratis: crea tu propia cuenta, por ejemplo con Google o Apple.",
-    "step2": "Acepta la invitación", "step2_text": "Ábrela en el dispositivo donde has iniciado sesión en Tailscale. Si antes te hace unas preguntas, respóndelas, vuelve aquí y pulsa Aceptar otra vez.",
-    "step2_all": "Acepta las invitaciones", "step2_text_all": "Acepta cada una en el dispositivo donde has iniciado sesión en Tailscale. Si antes te hace unas preguntas, respóndelas, vuelve aquí y pulsa Aceptar otra vez.",
-    "step3": "Abre y entra", "step3_text": "Tailscale tiene que estar activado mientras los usas.",
+    "waiting": "Solicitud enviada", "waiting_text": "Guarda este enlace: aquí tendrás los pasos para entrar.",
+    "copy_link": "Copiar el enlace",
+    "working": "Te han dicho que sí", "working_text": "Preparando tu acceso…",
+    "no": "Esta vez no ha podido ser", "no_text": "No se ha aceptado tu solicitud.",
+    "gone": "Este acceso está cerrado", "gone_text": "Si quieres volver, díselo a quien te invitó.",
+    "ready": "Ya puedes entrar", "step1": "Instala Tailscale",
+    "step1_text": "Es gratis. Entra, por ejemplo, con Google o Apple.",
+    "step2": "Acepta la invitación", "step2_text": "Si Tailscale te hace antes unas preguntas, respóndelas y vuelve a pulsar Aceptar.",
+    "step2_all": "Acepta las invitaciones", "step2_text_all": "Acepta cada una. Si Tailscale te hace antes unas preguntas, respóndelas y vuelve a pulsar Aceptar.",
+    "step3": "Entra", "step3_text": "Con Tailscale activado.",
     "accept": "Aceptar", "open": "Abrir", "your_user": "Usuario", "password": "Contraseña", "same": "la misma que en películas y series",
-    "get": "Descargar Tailscale", "copy_password": "Copiar la contraseña", "show": "Ver mi contraseña", "show_text": "Guárdala: desaparece de aquí en una semana.",
+    "get": "Descargar Tailscale", "copy_password": "Copiar la contraseña", "show": "Ver mi contraseña", "show_text": "Desaparece de aquí en una semana.",
     "expired": "Ya no se muestra. Pide una nueva a quien te invitó.",
     "a_films": "En el móvil o la tele, usa la app de Jellyfin con esta dirección.",
-    "a_requests": "Elige «Usa tu cuenta de Jellyfin».", "a_books": "Funciona en el navegador. Añádelo a la pantalla de inicio para tenerlo a mano.",
-    "nothing": "Aquí no hay nada", "nothing_text": "Comprueba que el enlace está completo o pide uno nuevo.",
-    "title_admin": "Amigos", "new": "Invitar a alguien", "who": "¿Para quién es?", "make": "Crear enlace", "copy": "Copiar", "copied": "Copiado", "share": "Enviar",
-    "pending": "Esperan tu respuesta", "approve": "Aprobar", "decline": "Rechazar", "sent": "Enlaces sin usar", "valid": "vale hasta el", "cancel": "Anular",
+    "a_requests": "Elige «Usa tu cuenta de Jellyfin».",
+    "nothing": "Aquí no hay nada", "nothing_text": "Comprueba el enlace o pide uno nuevo.",
+    "title_admin": "Amigos", "new": "Invitar a alguien", "make": "Crear enlace", "copy": "Copiar", "copied": "Copiado", "share": "Enviar",
+    "pending": "Esperan tu respuesta", "change": "Cambiar lo que tiene", "admin_text": "Envía un enlace a gente que conoces.",
+    "approve": "Aprobar", "decline": "Rechazar", "sent": "Enlaces sin usar", "valid": "vale hasta el", "cancel": "Anular",
     "friends": "Tienen acceso", "save": "Guardar", "remove": "Quitar el acceso", "sure": "Se borran sus cuentas, con lo que habían visto y leído.", "yes_remove": "Sí, quitarlo",
-    "doing": "En marcha, tarda un minuto", "failed": "No ha funcionado", "retry": "Reintentar", "as": "usuario", "none": "Nadie todavía.",
+    "doing": "En marcha, tarda un minuto", "failed": "No ha funcionado", "retry": "Reintentar", "as": "usuario",
     "loading": "Abriendo tu invitación…", "script": "Esta página necesita JavaScript.", "error": "Algo ha fallado. Prueba otra vez.",
     "not_you": "Esta página no es tuya", "not_you_text": "Has entrado como {}. Si este servidor es tuyo, guarda ese nombre en él con ./homeserver env set FRIENDS_OWNER - y ejecuta ./homeserver up.", "nobody": "alguien que Tailscale no conoce",
     "setup": "Antes del primer amigo", "setup_text": "Un servicio se ofrece cuando tiene su enlace de invitación de Tailscale (docs/runbook.md, «Friends»). Ninguno de estos lo tiene:",
@@ -135,10 +133,8 @@ p{margin:0;text-wrap:pretty;overflow-wrap:anywhere}.muted,small{color:var(--mute
 form{display:flex;flex-direction:column;gap:1.25rem;margin:0}
 label.field{display:flex;flex-direction:column;gap:.375rem;font-weight:500}label small{font-weight:400}
 input[type=text]{height:3rem;padding:0 .875rem;border:0;border-radius:.75rem;background:var(--field);color:var(--fg);font:inherit;font-weight:400;box-shadow:inset 0 0 0 1px rgb(255 255 255/.24);outline:0;width:100%}
-fieldset{display:flex;flex-direction:column;gap:.75rem;margin:0;padding:0;border:0}legend{padding:0;margin:0 0 .5rem;font-weight:500}
-label.pick,.offer{display:flex;gap:.75rem;align-items:flex-start;min-height:1.75rem}
-label.pick span,.offer span{display:flex;flex-direction:column}
-.card.offer{flex-direction:row;align-items:center}.offer svg{flex:none;width:2.75rem;height:2.75rem;padding:.625rem;border-radius:.75rem;background:rgb(247 189 91/.14);fill:none;stroke:var(--sun);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+label.pick{display:flex;gap:.75rem;align-items:flex-start;min-height:1.75rem}
+label.pick span{display:flex;flex-direction:column}
 input[type=checkbox]{width:1.25rem;height:1.25rem;margin:.125rem 0 0;accent-color:var(--sun);flex:none}
 button,a.button{display:inline-flex;align-items:center;justify-content:center;min-height:3rem;padding:0 1.125rem;border:0;border-radius:.75rem;background:var(--sun);color:#1d1508;font:inherit;font-weight:600;text-decoration:none;cursor:pointer}
 button.plain,a.plain{background:transparent;color:var(--fg);font-weight:500;box-shadow:inset 0 0 0 1px rgb(255 255 255/.24)}
@@ -152,21 +148,28 @@ dl{display:grid;grid-template-columns:auto 1fr;gap:.25rem .875rem;margin:0}dt{co
 code{font:inherit;user-select:all;overflow-wrap:anywhere}
 .scene{display:block;width:100%;height:100%}
 main:has(.hero){padding-top:0}.hero{height:clamp(13rem,38svh,21rem);margin:0 calc(50% - 50vw);-webkit-mask:linear-gradient(#000 82%,transparent);mask:linear-gradient(#000 82%,transparent)}
-.stages{display:flex;gap:.5rem;margin:0;padding:0;list-style:none;font-size:.8125rem;color:var(--muted)}
-.stages li{flex:1;padding-top:.5rem;border-top:3px solid var(--ring)}.stages .done{border-color:var(--sun)}.stages [aria-current]{border-color:var(--sun);color:var(--fg);font-weight:600}
 .steps{display:flex;flex-direction:column;gap:1.75rem;margin:.5rem 0 0;padding:0;list-style:none;counter-reset:step}
 .steps>li{position:relative;display:flex;flex-direction:column;gap:.75rem;padding-left:2.75rem;counter-increment:step}
 .steps>li::before{content:counter(step);position:absolute;left:0;top:-.125rem;width:1.875rem;height:1.875rem;border-radius:50%;background:rgb(247 189 91/.14);color:var(--sun);font-weight:600;line-height:1.875rem;text-align:center}
 .steps h2{margin:0;font-size:1.0625rem}
+.hero.low{height:11rem}.night .scene{filter:saturate(.45) brightness(.6)}.night .lit{display:none}
+.person{display:flex;gap:.75rem;align-items:center}.person>b{flex:none;width:2.75rem;height:2.75rem;border-radius:50%;background:rgb(247 189 91/.14);color:var(--sun);font:600 1.25rem/2.75rem ui-serif,"Noto Serif",Georgia,serif;text-align:center}
+.person span{display:flex;flex-direction:column;min-width:0;overflow-wrap:anywhere}
+.chips{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}.chips span{display:inline-flex;gap:.375rem;align-items:center;padding:.25rem .75rem .25rem .5rem;border-radius:2rem;background:rgb(255 255 255/.07);font-size:.875rem}
+.chips svg{width:1.125rem;height:1.125rem;fill:none;stroke:var(--sun);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+section{display:flex;flex-direction:column;gap:.75rem;margin-top:.5rem}section h2{margin:0}
+details form,details .muted{margin-bottom:.75rem}summary{min-height:1.75rem}
 @media (min-width:60rem){
 main:has(.hero){max-width:none;margin:0;padding:3rem 4rem 3rem calc(50vw + 4rem);min-height:100vh;justify-content:center}main:has(.hero)>*{width:100%;max-width:28rem}
-main>.hero{position:fixed;inset:0 50vw 0 0;width:auto;max-width:none;height:auto;margin:0;-webkit-mask:linear-gradient(90deg,#000 80%,transparent);mask:linear-gradient(90deg,#000 80%,transparent)}}
+main>.hero,main>.hero.low{position:fixed;inset:0 50vw 0 0;width:auto;max-width:none;height:auto;margin:0;-webkit-mask:linear-gradient(90deg,#000 80%,transparent);mask:linear-gradient(90deg,#000 80%,transparent)}}
 @media (prefers-reduced-motion:no-preference){
 .lit{animation:lit 7s ease-in-out infinite}.ship{animation:sail 6s ease-in-out infinite}.book{animation:sail 4s ease-in-out infinite}.late{animation-delay:-2.5s}
 @keyframes lit{50%{opacity:.72}}@keyframes sail{50%{transform:translateY(-4px)}}}"""
 SCRIPT = """function wire() {
 for (const b of document.querySelectorAll('[data-copy]')) b.addEventListener('click', async () => {
-  await navigator.clipboard.writeText(b.dataset.copy || location.href); b.textContent = b.dataset.done; });
+  const text = b.dataset.copy || location.href;
+  try { await navigator.clipboard.writeText(text); b.textContent = b.dataset.done; } catch { prompt(b.textContent, text); } });
+for (const i of document.querySelectorAll('input[type=text]')) i.addEventListener('change', () => { i.value = i.value.trim(); });
 for (const b of document.querySelectorAll('[data-share]')) { b.hidden = !navigator.share;
   b.addEventListener('click', () => navigator.share({url: b.dataset.share}).catch(() => {})); }
 for (const f of document.querySelectorAll('input[value=films]')) { const r = f.form.querySelector('input[value=requests]'); if (!r) continue;
@@ -191,7 +194,7 @@ async function ask(form) {
   const top = main.querySelector('[role=alert]') || main.querySelector('h1'); top.tabIndex = -1; if (!first) top.focus({preventScroll: !form}); again(); }
 // While the answer or the accounts are on their way, it looks again by itself.
 function again() { clearTimeout(timer); if (main.querySelector('[data-live]')) timer = setTimeout(() => document.hidden ? again() : ask(), 15000); }
-if (location.hash.length > 1) { main.textContent = main.dataset.loading; ask(); }
+if (location.hash.length > 1) { main.querySelector('h1').textContent = main.dataset.loading; main.querySelector('.muted').textContent = '\\u00a0'; ask(); }
 addEventListener('hashchange', () => location.reload());"""
 
 
@@ -308,6 +311,16 @@ def offered():
     return [s for s in there if s != "requests" or "films" in there]
 
 
+def chips(services):
+    return "".join(f'<span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="{ICONS[s]}"/></svg>{T[s]}</span>' for s in services)
+
+
+def shut(lacking, has=()):
+    """The boxes that can't be ticked: what you don't offer and they don't have, and asking for titles without films."""
+    out = [s for s in lacking if s not in has]
+    return [*out, "requests"] if "films" in out and "requests" not in out else out
+
+
 def picks(chosen, disabled=(), shown=SERVICES):
     return "".join(f'<label class="pick"><input type="checkbox" name="service" value="{s}"{" checked" if s in chosen else ""}'
                    f'{" disabled" if s in disabled else ""}><span>{T[s]}<small>{T[s + "_app"]}'
@@ -315,29 +328,23 @@ def picks(chosen, disabled=(), shown=SERVICES):
 
 
 # The friend's page.
-def scene(title, text, stage=0):
-    """The top of each of its pages: the drawing, the title, and which of the three stages this is."""
-    stages = "".join(f'<li{" class=done" if n < stage else " aria-current=step" if n == stage else ""}>{T[f"stage{n}"]}</li>' for n in (1, 2, 3))
-    return (f'<div class="hero">{SCENE}</div><h1>{e(title)}</h1><p class="muted">{e(text)}</p>'
-            + (f'<ol class="stages">{stages}</ol>' if stage else ""))
-
-
-def offer(service):
-    return (f'<div class="card offer"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="{ICONS[service]}"/></svg>'
-            f'<span><strong>{T[service]}</strong><small>{T[service + "_text"]}</small></span></div>')
+def scene(title, text="", look=""):
+    """The top of every page: the drawing and the title."""
+    return f'<div class="hero {look}">{SCENE}</div><h1>{e(title)}</h1>' + (f'<p class="muted">{e(text)}</p>' if text else "")
 
 
 def form(user="", chosen=(), error=""):
-    wrong = f'<p class="bad" role="alert">{T[error]}</p>' if error else ""
     there = offered()
     if len(there) == 1:  # nothing to choose
-        what = f'{offer(there[0])}<input type="hidden" name="service" value="{there[0]}">'
+        # Your own line says what it is; without one, this does.
+        what = ("" if TEXT else f'<div class="chips">{chips(there)}</div>') + f'<input type="hidden" name="service" value="{there[0]}">'
     else:
-        what = f'<fieldset><legend>{T["what"]}</legend><div class="card">{picks(chosen, shown=there)}</div></fieldset>'
-    return f"""{scene(NAME, TEXT or T['lead'], 1)}<form method="post">{what}
-<label class="field">{T['user']}<input type="text" name="user" value="{e(user)}" required minlength="3" maxlength="20"
-autocomplete="off" autocapitalize="none" spellcheck="false"><small>{T['user_hint']}</small></label>{wrong}
-<button>{T['send']}</button><small>{T['person']}</small></form>"""
+        what = f'<div class="card" role="group" aria-label="{T["bad_what"]}">{picks(chosen, shown=there)}</div>'
+    # The rule for a name shows only to whoever breaks it: from the browser first, then from here.
+    return f"""{scene(NAME, TEXT or T['lead'])}<form method="post">{what}
+<label class="field">{T['user']}<input type="text" name="user" value="{e(user)}" required minlength="3" maxlength="20" pattern="[A-Za-z0-9][A-Za-z0-9._\\-]*"
+title="{T['user_hint']}" autocomplete="off" autocapitalize="none" spellcheck="false"></label>{f'<p class="bad" role="alert">{T[error]}</p>' if error else ""}
+<button>{T['send']}</button></form>"""
 
 
 def steps(result, shown):
@@ -349,20 +356,22 @@ def steps(result, shown):
     use = ""
     for s in services:
         url = f"https://{ADDRESS[s]}.{TAILNET}"
+        about = f'<small><code>{e(url)}</code><br>{T["a_" + s]}</small>' if s != "books" else ""
         known = result["passwords"].get(s) if shown and s != "requests" else None
         password = T["same"] if s == "requests" else known or ("••••••••" if s in result["passwords"] else T["expired"])
         copy = f'<button type="button" class="plain" data-copy="{e(known)}" data-done="{T["copied"]}">{T["copy_password"]}</button>' if known else ""
-        use += (f'<div class="card"><strong>{T[s]} <small>{T[s + "_app"]}</small></strong><dl><dt>{T["your_user"]}</dt><dd>{e(result["user"])}</dd>'
+        use += (f'<div class="card">{f"<strong>{T[s]}</strong>" if many else ""}<dl><dt>{T["your_user"]}</dt><dd>{e(result["user"])}</dd>'
                 f'<dt>{T["password"]}</dt><dd>{e(password)}</dd></dl>{copy}{show if len(services) == 1 else ""}'
-                f'<a class="button" href="{e(url)}" rel="noreferrer">{T["open"]}</a><small><code>{e(url)}</code><br>{T["a_" + s]}</small></div>')
-    return f"""{scene(T['ready'], T['ready_text'], 3)}<ol class="steps">
+                f'<a class="button" href="{e(url)}" rel="noreferrer">{T["open"]}</a>{about}</div>')
+    return f"""{scene(T['ready'])}<ol class="steps">
 <li><h2>{T['step1']}</h2><p class="muted">{T['step1_text']}</p><a class="button plain" href="https://tailscale.com/download" rel="noreferrer">{T['get']}</a></li>
 <li><h2>{T['step2' + many]}</h2><p class="muted">{T['step2_text' + many]}</p>{accept}</li>
 <li><h2>{T['step3']}</h2><p class="muted">{T['step3_text']}</p>{show if len(services) > 1 else ""}{use}</li></ol>"""
 
 
 def nothing():
-    return f"<h1>{T['nothing']}</h1><p class=\"muted\">{T['nothing_text']}</p>"
+    """The drawing with its lights off, and no name: it's what anybody sees without a link."""
+    return scene(T["nothing"], T["nothing_text"], look="night")
 
 
 def join(fields, now=None):
@@ -392,11 +401,11 @@ def join(fields, now=None):
         given = unseal(code, result["box"])
         given["passwords"] = {s: p for s, p in given["passwords"].items() if given["until"][s] > now}
         return 200, steps(given, "show" in fields)
+    live = "<span data-live hidden></span>"  # the page's script looks again by itself
     if state == "waiting":
-        return 200, f"""{scene(T['waiting'], T['waiting_text'], 2)}<button type="button" class="plain" data-copy="" data-done="{T['copied']}">{T['copy_link']}</button>
-<small data-live>{T['live']}</small>"""
+        return 200, f"""{scene(T['waiting'], T['waiting_text'])}<button type="button" class="plain" data-copy="" data-done="{T['copied']}">{T['copy_link']}</button>{live}"""
     if state == "working":
-        return 200, f"{scene(T['working'], T['working_text'], 3)}<small data-live>{T['live']}</small>"
+        return 200, scene(T["working"], T["working_text"]) + live
     state = state if state == "no" else "gone"
     return 200, scene(T[state], T[state + "_text"])
 
@@ -413,47 +422,57 @@ def button(action, id, text, kind="", extra=""):
 
 def admin(now=None):
     lacking = missing()
-    waiting, friends, unused = "", "", ""
+    waiting, friends, unused = [], [], []
     for id in ids("links"):
         invite, person = read("links", id), read("people", id)
         if not invite:
             continue
-        who = f"<strong>{e(invite['label'])}</strong>"
+        label = invite["label"]
+        def who(text):
+            return f'<div class="person"><b aria-hidden="true">{e(label[:1].upper())}</b><span><strong>{e(label)}</strong><small>{e(text)}</small></span></div>'
         if not person:
             if valid(invite, now):
                 url, until = link(invite["code"]), time.strftime("%d/%m/%Y", time.localtime(invite["created"] + INVITE_DAYS * 86400))
-                unused += (f'<div class="card">{who}<code class="muted">{url}</code><small>{T["valid"]} {until}</small><div class="row">'
-                           f'<button type="button" data-copy="{url}" data-done="{T["copied"]}">{T["copy"]}</button>'
-                           f'<button type="button" data-share="{url}" hidden>{T["share"]}</button>'
-                           f'{button("cancel", id, T["cancel"], "plain")}</div></div>')
+                unused.append(f'<div class="card">{who(T["valid"] + " " + until)}<div class="row">'
+                              f'<button type="button" data-share="{url}" hidden>{T["share"]}</button>'
+                              f'<button type="button" class="plain" data-copy="{url}" data-done="{T["copied"]}">{T["copy"]}</button>'
+                              f'{button("cancel", id, T["cancel"], "plain")}</div></div>')
             continue
-        who += f'<span class="muted">{T["as"]} {e(person["user"])}</span>'
+        name = who(f'{T["as"]} {person["user"]}')
         if any((DATA / "decisions" / f"{id}.{end}").exists() for end in ("json", "work")):
-            waiting += f'<div class="card">{who}<p class="muted">{T["doing"]}</p></div>'
+            waiting.append(f'<div class="card">{name}<p class="muted">{T["doing"]}</p></div>')
             continue
         error = f'<p class="bad">{T["failed"]}: {e(person["error"])}</p>' if person.get("error") else ""
         has, state = person["services"], person["state"]
         hidden = f'<input type="hidden" name="id" value="{id}">'
-        remove = (f'<details><summary>{T["remove"]}</summary><p class="muted">{T["sure"]}</p><br>'
+        remove = (f'<details><summary>{T["remove"]}</summary><p class="muted">{T["sure"]}</p>'
                   f'{button("none", id, T["yes_remove"], "danger")}</details>')
         if state == "waiting":
-            waiting += (f'<form method="post" class="card">{who}{hidden}{picks([s for s in person["asked"] if s not in lacking], lacking)}<div class="row">'
-                        f'<button name="action" value="allow">{T["approve"]}</button>'
-                        f'<button class="plain" name="action" value="none">{T["decline"]}</button></div></form>')
+            # What you don't offer shows only if they asked for it before you stopped.
+            shown = [s for s in SERVICES if s not in lacking or s in person["asked"]]
+            what = (f'<div class="chips">{chips(shown)}</div><input type="hidden" name="service" value="{shown[0]}">'
+                    if len(shown) == 1 and shown[0] not in lacking else picks([s for s in person["asked"] if s not in shut(lacking)], shut(lacking), shown))
+            waiting.append(f'<form method="post" class="card">{name}{hidden}{what}<div class="row">'
+                           f'<button name="action" value="allow">{T["approve"]}</button>'
+                           f'<button class="plain" name="action" value="none">{T["decline"]}</button></div></form>')
         elif has or error:
-            ticked = person.get("wanted", has) if error else has
-            change = (f'<form method="post">{hidden}{picks(ticked, [s for s in lacking if s not in has])}'
+            closed = shut(lacking, has)
+            ticked = [s for s in (person.get("wanted", has) if error else has) if s not in closed]
+            shown = [s for s in SERVICES if s not in lacking or s in has or s in ticked]
+            change = (f'<form method="post">{hidden}{picks(ticked, closed, shown)}'
                       f'<button class="plain" name="action" value="allow">{T["retry"] if error else T["save"]}</button></form>')
+            if not error:  # with one service there is nothing to change, only to remove
+                change = f'<details><summary>{T["change"]}</summary>{change}</details>' if len(shown) > 1 else ""
             # A removal that failed is tried again as one: no box says it.
-            friends += f'<div class="card">{who}{error}{change if ticked else ""}{remove}</div>'
+            friends.append(f'<div class="card">{name}{error}{f"""<div class="chips">{chips(has)}</div>""" if has and not error else ""}{change if ticked else ""}{remove}</div>')
+    def section(title, cards):
+        return f'<section><h2>{title}</h2>{"".join(cards)}</section>' if cards else ""
     setup = (f'<div class="card"><strong>{T["setup"]}</strong><p class="muted">{T["setup_text"]} '
              f'{", ".join(T[s + "_app"] for s in lacking)}</p></div>') if len(lacking) == len(SERVICES) else ""
-    return f"""<h1>{T['title_admin']}</h1>{setup}
-{f"<h2>{T['pending']}</h2>{waiting}" if waiting else ""}
-<h2>{T['new']}</h2><form method="post" class="card"><label class="field">{T['who']}<input type="text" name="label" required maxlength="40"
-autocomplete="off"></label><button name="action" value="invite">{T['make']}</button></form>
-{f"<h2>{T['sent']}</h2>{unused}" if unused else ""}
-<h2>{T['friends']}</h2>{friends or f'<p class="muted">{T["none"]}</p>'}"""
+    return f"""{scene(T['title_admin'], "" if waiting or unused or friends else T['admin_text'], "low")}{setup}{section(T['pending'], waiting)}
+<section><form method="post" class="card"><label class="field">{T['new']}<input type="text" name="label" required maxlength="40"
+autocomplete="off"></label><button name="action" value="invite">{T['make']}</button></form></section>
+{section(T['sent'], unused)}{section(T['friends'], friends)}"""
 
 
 def act(fields, now=None):
@@ -505,7 +524,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # TSDProxy says who Tailscale knows the visitor as, and drops what a visitor claims to be.
             visitor = self.headers.get("x-tsdproxy-username", "").strip()
             if not OWNER or visitor.lower() != OWNER:
-                return self.reply(403, T["not_you"], f"<h1>{T['not_you']}</h1><p class=\"muted\">{e(T['not_you_text'].format(visitor or T['nobody']))}</p>")
+                return self.reply(403, T["not_you"], scene(T["not_you"], T["not_you_text"].format(visitor or T["nobody"]), look="night"))
             if path != "/":
                 return self.reply(404, T["nothing"], nothing())
             if fields is None:
