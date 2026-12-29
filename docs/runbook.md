@@ -492,6 +492,13 @@ just by signing in: import other people yourself, in Seerr's Users. In Kavita,
 they read and download. `FRIENDS_JELLYFIN_LIBRARIES` and `FRIENDS_KAVITA_LIBRARIES` limit which
 libraries they see. Changing these is for the friends you approve from then on.
 
+**A page of your own over the books.** If you have made one (a service on this server that shows Kavita's
+library your way), set `FRIENDS_BOOKS_PAGE` to its name in the tailnet and `FRIENDS_INVITE_BOOKS_PAGE` to
+its machine's invite link. Friends with books then get both invites, and **Open** takes them to
+`https://<page>.<tailnet>/#<code>`, the code being their link's: the page can compare it with
+`appdata/friends/links` to know who they are. Kavita's address, user and password stay below, for other
+apps. The links you already sent change by themselves within a minute.
+
 **Changing or removing.** On your page, under **Change what they have**, when you offer more than one thing. **Remove access** deletes the accounts this made,
 and only those. The machine stays in their Tailscale, with nothing they can open: to take it away too,
 Machines → **⋯** → **Share…** and remove them there.
