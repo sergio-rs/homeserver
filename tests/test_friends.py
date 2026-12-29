@@ -181,6 +181,19 @@ class PageTests(unittest.TestCase):
         self.assertEqual((headers["Cache-Control"], headers["Referrer-Policy"]), ("no-store", "no-referrer"))
         self.assertIn("abcd-efgh", self.open(show="1")[1])
 
+    def test_your_own_page_over_the_books_is_what_they_open(self):
+        self.invite()
+        put(self.data, "results", CODE, {"state": "ready", "box": page["seal"](CODE, {
+            "user": "ana", "services": ["books"], "passwords": {"books": "abcd-efgh"}, "until": {"books": time.time() + 60},
+            "invites": {"books": SHARE}, "front": {"machine": "library", "invite": SHARE + "9"}})})
+        body = self.open()[1]
+        self.assertIn(f'href="https://library.example.ts.net/#{CODE}"', body)
+        self.assertNotIn('href="https://kavita', body)
+        self.assertEqual((f'href="{SHARE}9"' in body, f'href="{SHARE}"' in body), (True, True))
+        self.assertEqual(("abcd-efgh" in body, "<details>" in body), (False, True))
+        shown = self.open(show="1")[1]
+        self.assertEqual(("abcd-efgh" in shown, "<details open>" in shown), (True, True))
+
     def test_a_password_past_its_week_never_shows(self):
         """Even if the host hasn't run since to erase it."""
         self.invite()
@@ -388,6 +401,20 @@ class AccountsTests(unittest.TestCase):
         self.assertEqual([a["title"] for a in self.alerts], ["Ana asks for access"])
         self.assertEqual(self.alerts[0]["click"], "https://friends.example.ts.net")
         self.assertEqual((self.log, self.seen()[1]), ([], {"state": "waiting"}))
+
+    def test_a_page_over_the_books_set_later_reaches_the_links_already_sent(self):
+        self.assertIsNone(self.answer("films", "books")[2]["front"])
+        until = self.seen()[2]["until"]
+        self.clock += 60
+        self.env.update(FRIENDS_BOOKS_PAGE="library", FRIENDS_INVITE_BOOKS_PAGE=SHARE + "9")
+        self.friends.apply()
+        self.assertEqual((self.seen()[2]["front"], self.seen()[2]["until"]), ({"machine": "library", "invite": SHARE + "9"}, until))
+        for bad in ({"FRIENDS_BOOKS_PAGE": "evil.example/x"}, {"FRIENDS_INVITE_BOOKS_PAGE": "https://evil.example"}, {"FRIENDS_BOOKS_PAGE": ""}):
+            self.assertIsNone(host["books_page"]({**self.env, **bad}), bad)
+        before = self.seen()[1]
+        self.friends.apply()
+        self.assertEqual(self.seen()[1], before, "nothing changed: nothing is written again")
+        self.assertIsNone(self.answer("films")[2]["front"])
 
     def test_part_then_all_then_none(self):
         _, _, given = self.answer("films")

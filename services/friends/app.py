@@ -68,7 +68,7 @@ EN = {
     "step2": "Accept the invitation", "step2_text": "If Tailscale asks you some questions first, answer them and press Accept again.",
     "step2_all": "Accept the invitations", "step2_text_all": "Accept each one. If Tailscale asks you some questions first, answer them and press Accept again.",
     "step3": "Come in", "step3_text": "With Tailscale on.",
-    "accept": "Accept", "open": "Open", "your_user": "User", "password": "Password", "same": "the same as for films and series",
+    "other_app": "To read in another app", "accept": "Accept", "open": "Open", "your_user": "User", "password": "Password", "same": "the same as for films and series",
     "get": "Get Tailscale", "copy_password": "Copy the password", "show": "Show my password", "show_text": "It disappears from here after a week.",
     "expired": "Not shown any more. Ask the person who invited you for a new one.",
     "a_films": "On a phone or TV, use the Jellyfin app with this address.",
@@ -102,7 +102,7 @@ ES = {
     "step2": "Acepta la invitación", "step2_text": "Si Tailscale te hace antes unas preguntas, respóndelas y vuelve a pulsar Aceptar.",
     "step2_all": "Acepta las invitaciones", "step2_text_all": "Acepta cada una. Si Tailscale te hace antes unas preguntas, respóndelas y vuelve a pulsar Aceptar.",
     "step3": "Entra", "step3_text": "Con Tailscale activado.",
-    "accept": "Aceptar", "open": "Abrir", "your_user": "Usuario", "password": "Contraseña", "same": "la misma que en películas y series",
+    "other_app": "Para leer en otra aplicación", "accept": "Aceptar", "open": "Abrir", "your_user": "Usuario", "password": "Contraseña", "same": "la misma que en películas y series",
     "get": "Descargar Tailscale", "copy_password": "Copiar la contraseña", "show": "Ver mi contraseña", "show_text": "Desaparece de aquí en una semana.",
     "expired": "Ya no se muestra. Pide una nueva a quien te invitó.",
     "a_films": "En el móvil o la tele, usa la app de Jellyfin con esta dirección.",
@@ -389,10 +389,15 @@ title="{T['user_hint']}" autocomplete="off" autocapitalize="none" spellcheck="fa
 <button>{T['send']}</button></form>"""
 
 
-def steps(result, shown):
-    services, many = result["services"], "_all" if len(result["services"]) > 1 else ""
-    accept = "".join(f'<a class="button plain" href="{e(result["invites"][s])}" rel="noreferrer">{T["accept"]}{": " + T[s + "_app"] if len(services) > 1 else ""}</a>'
+def steps(result, shown, code):
+    """front: your own page over the books (FRIENDS_BOOKS_PAGE). It is what they open, with their code after
+    the #, so it can know them without asking you again, and Kavita's address and password go below."""
+    services, front = result["services"], result.get("front")
+    many = "_all" if len(services) > 1 or front else ""
+    accept = "".join(f'<a class="button plain" href="{e(result["invites"][s])}" rel="noreferrer">{T["accept"]}{": " + T[s + "_app"] if many else ""}</a>'
                      for s in services)
+    if front:
+        accept = f'<a class="button plain" href="{e(front["invite"])}" rel="noreferrer">{T["accept"]}: {e(front["machine"].capitalize())}</a>' + accept
     show = "" if shown or not result["passwords"] else (
         f'<form method="post"><input type="hidden" name="show" value="1"><button class="plain">{T["show"]}</button><small>{T["show_text"]}</small></form>')
     use = ""
@@ -402,6 +407,13 @@ def steps(result, shown):
         known = result["passwords"].get(s) if shown and s != "requests" else None
         password = T["same"] if s == "requests" else known or ("••••••••" if s in result["passwords"] else T["expired"])
         copy = f'<button type="button" class="plain" data-copy="{e(known)}" data-done="{T["copied"]}">{T["copy_password"]}</button>' if known else ""
+        if s == "books" and front:
+            page_url = f'https://{front["machine"]}.{TAILNET}/#{code}'
+            use += (f'<div class="card">{f"<strong>{T[s]}</strong>" if len(services) > 1 else ""}'
+                    f'<a class="button" href="{e(page_url)}" rel="noreferrer">{T["open"]} {e(front["machine"].capitalize())}</a>'
+                    f'<details{" open" if known else ""}><summary>{T["other_app"]}</summary><dl><dt>{T[s + "_app"]}</dt><dd>{e(url)}</dd><dt>{T["your_user"]}</dt><dd>{e(result["user"])}</dd>'
+                    f'<dt>{T["password"]}</dt><dd>{e(password)}</dd></dl>{copy}{show if len(services) == 1 else ""}</details></div>')
+            continue
         use += (f'<div class="card">{f"<strong>{T[s]}</strong>" if many else ""}<dl><dt>{T["your_user"]}</dt><dd>{e(result["user"])}</dd>'
                 f'<dt>{T["password"]}</dt><dd>{e(password)}</dd></dl>{copy}{show if len(services) == 1 else ""}'
                 f'<a class="button" href="{e(url)}" rel="noreferrer">{T["open"]}</a>{about}</div>')
@@ -442,7 +454,7 @@ def join(fields, now=None):
     if state == "ready":
         given = unseal(code, result["box"])
         given["passwords"] = {s: p for s, p in given["passwords"].items() if given["until"][s] > now}
-        return 200, steps(given, "show" in fields)
+        return 200, steps(given, "show" in fields, code)
     live = "<span data-live hidden></span>"  # the page's script looks again by itself
     if state == "waiting":
         return 200, f"""{scene(T['waiting'], T['waiting_text'])}<button type="button" class="plain" data-copy="" data-done="{T['copied']}">{T['copy_link']}</button>{live}"""

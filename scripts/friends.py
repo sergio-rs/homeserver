@@ -39,6 +39,12 @@ def share_link(value):
     return value if re.fullmatch(r"https://login\.tailscale\.com/(admin/)?(invite|share)/[\w-]+(\?\S*)?", value or "") else ""
 
 
+def books_page(env):
+    """Your own page over the books, if you have one: its machine in the tailnet and that machine's invite."""
+    machine, invite = (env.get("FRIENDS_BOOKS_PAGE") or "").strip().lower(), share_link(env.get("FRIENDS_INVITE_BOOKS_PAGE"))
+    return {"machine": machine, "invite": invite} if re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", machine) and invite else None
+
+
 class Refused(RuntimeError):
     def __init__(self, text, code):
         super().__init__(text)
@@ -271,7 +277,8 @@ class Friends:
                     break
             self.settle(account, [s for s in SHARES if s in page["trusted"](taken)["services"]])
             answered = True
-        if answered or any(s["done"] and not s["until"] or s["password"] and 0 < s["until"] <= self.now() for s in account["services"].values()):
+        moved = account["services"].get("books", {}).get("done") and account.get("front") != books_page(self.env)
+        if answered or moved or any(s["done"] and not s["until"] or s["password"] and 0 < s["until"] <= self.now() for s in account["services"].values()):
             self.publish(link, account)
         if answered:
             self.report(link, account, had)
@@ -292,8 +299,10 @@ class Friends:
             if service["until"] <= self.now():
                 service["password"] = None
         result = {"state": "ready" if done else account["state"]}
+        front = account["front"] = books_page(self.env) if "books" in done else None
         if done:
             result["box"] = page["seal"](link["code"], {
+                "front": front,
                 "user": account["user"], "services": list(done), "invites": {s: share_link(self.env.get(SHARES[s])) for s in done},
                 "passwords": {s: d["password"] for s, d in done.items() if d["password"]}, "until": {s: d["until"] for s, d in done.items()}})
         self.write("results", account["id"], result)
