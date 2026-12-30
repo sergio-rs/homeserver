@@ -693,7 +693,20 @@ OnUnitActiveSec=10min
 WantedBy=timers.target
 EOF2
 systemctl daemon-reload
-systemctl enable --now homeserver-music-upgrade.timer
+# An order from the share page (services/music-share) is done at once, not at the next pass.
+cat > /etc/systemd/system/homeserver-music-upgrade.path <<EOF2
+[Unit]
+Description=Do what was asked about a better copy as soon as it is asked
+
+[Path]
+PathExistsGlob=$(env_value APPDATA_DIR | grep . || echo /srv/appdata)/music-sync/inbox/*.better
+Unit=homeserver-music-upgrade.service
+
+[Install]
+WantedBy=paths.target
+EOF2
+systemctl daemon-reload
+systemctl enable --now homeserver-music-upgrade.timer homeserver-music-upgrade.path
 
 step "Music: a playlist follows its link, and what you add to the link is downloaded"
 # scripts/music-sync.py sync every 15 minutes, as the repo's owner. With no link followed it reads

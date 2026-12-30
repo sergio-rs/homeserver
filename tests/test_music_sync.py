@@ -2,9 +2,11 @@
 what Soulbeet is asked for on each pass, and what the phone hears once a batch is whole."""
 import contextlib
 import io
+import json
 import runpy
 import tempfile
 import unittest
+import unittest.mock
 import urllib.error
 from pathlib import Path
 
@@ -241,6 +243,108 @@ class ListTests(unittest.TestCase):
             {'artist': 'Ash', 'title': 'Morning', 'since': 1}, {'artist': 'Birch', 'title': 'Dusk', 'since': 1, 'format': 'flac'}]}])
         self.assertEqual(said, [f'Night: 2 tracks seen  {URL}', '  downloading: Ash: Morning'])
         self.assertEqual(sync['listed']([]), ['No link is followed.'])
+
+
+class SharePageTests(unittest.TestCase):
+    """What the share page is told of the last pass."""
+
+    def test_the_last_refused_links_and_when_the_pass_ended_are_kept(self):
+        store = sync['Store']({'APPDATA_DIR': tempfile.mkdtemp()})
+        store.save([])
+        store.passed(True, [{'url': str(n)} for n in range(12)])
+        store.passed(False)
+        kept = json.loads(store.path.with_name('pass.json').read_text())
+        self.assertEqual((kept['ok'], [link['url'] for link in kept['refused']]), (False, [str(n) for n in range(11, 1, -1)]))
+
+    def test_a_pass_with_nothing_to_follow_is_noted_too(self):
+        appdata = Path(tempfile.mkdtemp())
+        (appdata / 'music-sync').mkdir()
+        with unittest.mock.patch.dict(sync['ntfy'], load_env=lambda: {'APPDATA_DIR': str(appdata)}):
+            self.assertEqual(sync['main'](['sync']), 0)
+        self.assertTrue(json.loads((appdata / 'music-sync/pass.json').read_text())['ok'])
+
+    def test_a_refused_link_says_why_as_a_code(self):
+        inbox = Path(tempfile.mkdtemp())
+        links = [{'url': URL, 'name': 'Night', 'playlist': 'p1', 'seen': [], 'waiting': []}]
+        (inbox / '1.url').write_text(URL)
+        (inbox / '2.url').write_text(URL + '2')
+        refused = sync['shared'](links, inbox, Soulbeet([]), Navidrome(), lambda message: None)
+        self.assertEqual([(link['url'], link['why']) for link in refused], [(URL, 'followed'), (URL + '2', 'name')])
+
+    def test_a_followed_link_is_saved_before_it_leaves_the_inbox(self):
+        inbox, kept = Path(tempfile.mkdtemp()), []
+        (inbox / '1.url').write_text(URL)
+        sync['shared']([], inbox, Soulbeet([]), Navidrome(), lambda message: None,
+                       lambda links: kept.append((links[0]['url'], (inbox / '1.url').exists())))
+        self.assertEqual(kept, [(URL, True)])
+
+    def order(self, **order):
+        inbox = Path(tempfile.mkdtemp())
+        (inbox / '1.followed').write_text(json.dumps(order))
+        return inbox
+
+    def missing(self):
+        lost = {'artist': 'Rowan', 'title': 'Night Train', 'duration_s': 300, 'at': 5}
+        link = {'url': URL, 'name': 'Night', 'playlist': 'night', 'seen': ['Rowan|Night Train|300'], 'waiting': [],
+                'missed': [{**lost, 'title': 'Morning'}, lost]}
+        return link, self.order(url=URL, do='search', id=sync['missed_id'](link, lost))
+
+    def test_a_lost_track_is_asked_for_once_more_and_arrives_or_is_missing_again(self):
+        link, inbox = self.missing()
+        soulbeet, navidrome, saved = Soulbeet([track('Rowan', 'Night Train')]), Navidrome({'Night': []}), []
+        sync['search']([link], inbox, soulbeet, navidrome, lambda links: saved.append(any(inbox.iterdir())), 1000)
+        self.assertEqual((saved, list(inbox.iterdir())), ([True], []), 'saved before the order goes')
+        self.assertEqual([(ask['target'], [t['title'] for t in ask['tracks']]) for ask in soulbeet.asked],
+                         [({'kind': 'existing', 'playlist_id': 'night'}, ['Night Train'])])
+        self.assertEqual(([t['title'] for t in link['missed']], [t['title'] for t in link['waiting']]), (['Morning'], ['Night Train']))
+        sync['follow'](link, soulbeet, navidrome, 1000 + sync['GIVE_UP'])
+        self.assertEqual([(t['title'], t['at']) for t in link['missed']], [('Night Train', 1000 + sync['GIVE_UP']), ('Morning', 5)])
+        self.assertEqual(sync['missed_id'](link, link['missed'][0]), sync['missed_id'](*[link, {'artist': 'Rowan', 'title': 'Night Train', 'duration_s': 300}]))
+
+    def test_with_soulbeet_away_the_order_waits_and_one_it_refuses_goes(self):
+        for error, left, at in ((urllib.error.URLError('away'), 1, 5), (OSError('refused'), 0, 1000)):
+            link, inbox = self.missing()
+            soulbeet = Soulbeet([])
+            soulbeet.call = unittest.mock.Mock(side_effect=error)
+            with contextlib.redirect_stderr(io.StringIO()):
+                sync['search']([link], inbox, soulbeet, Navidrome({'Night': []}), lambda links: None, 1000)
+            self.assertEqual((len(list(inbox.iterdir())), link['missed'][1]['at'], link['waiting']), (left, at, []))
+
+    def test_a_track_the_link_holds_twice_is_missing_once(self):
+        link = {'url': URL, 'name': 'Night', 'playlist': 'night', 'seen': [], 'waiting': [],
+                'missed': [{'artist': 'Ash', 'title': 'Morning', 'duration_s': 300, 'at': 5},
+                           {'artist': 'Rowan', 'title': 'Night Train', 'duration_s': 300, 'at': 4}]}
+        soulbeet, navidrome = Soulbeet([track('Rowan', 'Night Train')] * 2), Navidrome({'Night': []})
+        sync['follow'](link, soulbeet, navidrome, 1000)
+        sync['follow'](link, soulbeet, navidrome, 1000 + sync['GIVE_UP'])
+        self.assertEqual([(t['title'], t['at']) for t in link['missed']], [('Night Train', 1000 + sync['GIVE_UP']), ('Morning', 5)])
+
+    def test_only_the_list_asked_about_is_no_longer_followed(self):
+        links = [{'url': URL, 'name': 'Night'}, {'url': URL + '2', 'name': 'Day'}]
+        inbox = self.order(url=URL, do='unfollow')
+        (inbox / '2.followed').write_text('[')
+        (inbox / '3.followed').write_text(json.dumps({'url': URL, 'do': 'play'}))
+        sync['unfollow'](links, inbox, lambda links: None)
+        self.assertEqual(([link['name'] for link in links], list(inbox.iterdir())), (['Day'], []))
+
+    def test_a_list_is_unfollowed_with_soulbeet_away(self):
+        appdata = Path(tempfile.mkdtemp())
+        store = sync['Store']({'APPDATA_DIR': str(appdata)})
+        store.save([{'url': URL, 'name': 'Night', 'playlist': 'night', 'seen': [], 'waiting': []}])
+        (appdata / 'music-sync/inbox').mkdir()
+        (appdata / 'music-sync/inbox/1.followed').write_text(json.dumps({'url': URL, 'do': 'unfollow'}))
+        away = unittest.mock.Mock(side_effect=urllib.error.URLError('away'))
+        with unittest.mock.patch.dict(sync['ntfy'], load_env=lambda: {'APPDATA_DIR': str(appdata)}), \
+                unittest.mock.patch.dict(sync['music'], Soulbeet=away), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(sync['main'](['sync']), 1)
+        self.assertEqual(store.load(), [])
+
+    def test_a_track_that_never_arrived_stays_known(self):
+        link = {'url': URL, 'name': 'Night', 'playlist': 'night', 'seen': [], 'waiting': []}
+        soulbeet, navidrome = Soulbeet([track('Rowan', 'Night Train')]), Navidrome({'Night': []})
+        sync['follow'](link, soulbeet, navidrome, 1000)
+        sync['follow'](link, soulbeet, navidrome, 1000 + sync['GIVE_UP'])
+        self.assertEqual(link['missed'], [{'artist': 'Rowan', 'title': 'Night Train', 'duration_s': 300, 'at': 1000 + sync['GIVE_UP']}])
 
 
 if __name__ == '__main__':
