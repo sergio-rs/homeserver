@@ -2,6 +2,7 @@
 asked for, what a pass does with each download, and what happens to the copy that was there."""
 import contextlib
 import io
+import json
 import runpy
 import tempfile
 import unittest
@@ -366,6 +367,85 @@ class LibraryTests(unittest.TestCase):
         rows = [track(1, 'Night Train (Elm Remix)', artist='Rowan, Alder'), track(2, 'Night Bus')]
         self.assertEqual([r['id'] for r in upgrade['matches'](rows, 'rowan', 'night train elm')], [1])
         self.assertEqual(upgrade['matches'](rows, 'Hazel', 'Night Train'), [])
+
+
+class SharePageTests(unittest.TestCase):
+    """What the share page is told after a pass, and the orders it leaves in the inbox."""
+
+    def setUp(self):
+        self.shared = Path(tempfile.mkdtemp())
+        (self.shared / 'inbox').mkdir()
+
+    def server(self, wishes, rows=(), **more):
+        server = Server(wishes, rows or [track(wish['id'], wish['title']) for wish in wishes], **more)
+        server.shared = self.shared
+        server.slskd = lambda path: [{'username': 'ash', 'directories': [{'files': [
+            {'filename': source()['filename'], 'state': 'InProgress', 'percentComplete': 41.7}]}]}]
+        for name in ('better', 'show'):
+            setattr(server, name, getattr(upgrade['Server'], name).__get__(server))
+        return server
+
+    def order(self, wish, act):
+        (self.shared / 'inbox/1.better').write_text(json.dumps({'id': upgrade['public_id'](wish), 'do': act}))
+
+    def test_each_song_has_a_state_and_no_person_or_path(self):
+        wishes = [wish(id=1), wish(id=2, sources=[source('birch')]), wish(id=3, sources=[]), wish(id=4, sources=[], searched=0),
+                  wish(id=5, stuck='it was Ash: Morning, and was deleted'), wish(id=6, stuck='it filed nothing'),
+                  wish(id=7, forgotten=True)]
+        server = self.server(wishes)
+        upgrade['show'](server, [], NOW)
+        songs = server.better()['songs']
+        self.assertEqual([song['state'] for song in songs], ['downloading', 'queued', 'none', 'unsearched', 'wrong', 'unfiled'])
+        self.assertEqual((songs[0]['percent'], songs[0]['can'], songs[2]['can']), (41, ['forget'], ['forget', 'search']))
+        said = (self.shared / 'better.json').read_text()
+        for private in ('ash', 'birch', 'Music', 'Ash'):
+            self.assertNotIn(private, said)
+
+    def test_a_swapped_track_is_told_newest_first(self):
+        server = self.server([wish()], [track(7, 'Night Train')], found={('ash', source()['filename']): 'Completed, Succeeded'},
+                             files=track(8, 'Night Train', 'FLAC'))
+        server.show({'at': 1, 'ok': True, 'songs': [], 'swapped': [{'title': 'Morning'}] * 20})
+        upgrade['show'](server, upgrade['sync'](server, NOW), NOW)
+        swapped = server.better()['swapped']
+        self.assertEqual(swapped[0], {'artist': 'Rowan', 'title': 'Night Train', 'from': 'MP3', 'to': 'FLAC', 'at': NOW})
+        self.assertEqual(len(swapped), 20)
+
+    def test_a_forgotten_track_leaves_the_page_and_its_downloads_are_cancelled(self):
+        server = self.server([wish()])
+        upgrade['show'](server, [], NOW)
+        self.order(server.kept[0], 'forget')
+        upgrade['orders'](server)
+        self.assertEqual((server.better()['songs'], list((self.shared / 'inbox').iterdir())), ([], []))
+        self.assertEqual(server.asked, [], 'slskd may be away')
+        upgrade['sync'](server, NOW)
+        self.assertEqual(server.asked, [('cancel', ['ash']), ('discard', ['ash'])])
+        self.assertEqual((server.kept[0]['forgotten'], server.kept[0]['sources']), (True, []))
+
+    def test_a_search_asked_for_goes_first_and_shows_as_pending_until_done(self):
+        others = [wish(id=n, title=f'Night Train {n}', sources=[], searched=NOW - 2 * DAY - n) for n in range(10, 14)]
+        server = self.server([*others, wish(sources=[], searched=NOW)])
+        upgrade['show'](server, [], NOW)
+        self.order(server.kept[-1], 'search')
+        upgrade['orders'](server)
+        self.assertEqual(server.better()['songs'][-1]['pending'], 'search')
+        upgrade['show'](server, upgrade['sync'](server, NOW), NOW)
+        self.assertEqual(server.asked[0], ('search', 'Night Train'))
+        self.assertFalse(any('pending' in song for song in server.better()['songs']))
+
+    def test_after_a_wrong_copy_another_one_is_looked_for(self):
+        server = self.server([wish(stuck='it was Ash: Morning, and was deleted')], results=[source(), source('birch')])
+        self.order(server.kept[0], 'search')
+        upgrade['orders'](server)
+        upgrade['sync'](server, NOW)
+        self.assertNotIn('stuck', server.kept[0])
+        self.assertEqual([s['username'] for s in server.kept[0]['sources']], ['birch'])
+
+    def test_an_order_for_a_track_that_is_gone_or_unreadable_is_dropped(self):
+        server = self.server([wish()])
+        self.order(wish(title='Morning'), 'forget')
+        (self.shared / 'inbox/2.better').write_text('[')
+        upgrade['orders'](server)
+        self.assertEqual((server.kept, list((self.shared / 'inbox').iterdir())), ([wish()], []))
 
 
 if __name__ == '__main__':

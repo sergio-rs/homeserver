@@ -2,6 +2,7 @@
 what Soulbeet is asked for on each pass, and what the phone hears once a batch is whole."""
 import contextlib
 import io
+import json
 import runpy
 import tempfile
 import unittest
@@ -241,6 +242,33 @@ class ListTests(unittest.TestCase):
             {'artist': 'Ash', 'title': 'Morning', 'since': 1}, {'artist': 'Birch', 'title': 'Dusk', 'since': 1, 'format': 'flac'}]}])
         self.assertEqual(said, [f'Night: 2 tracks seen  {URL}', '  downloading: Ash: Morning'])
         self.assertEqual(sync['listed']([]), ['No link is followed.'])
+
+
+class SharePageTests(unittest.TestCase):
+    """What the share page is told of the last pass."""
+
+    def test_the_last_refused_links_and_when_the_pass_ended_are_kept(self):
+        store = sync['Store']({'APPDATA_DIR': tempfile.mkdtemp()})
+        store.save([])
+        store.passed(True, [{'url': str(n)} for n in range(12)])
+        store.passed(False)
+        kept = json.loads(store.path.with_name('pass.json').read_text())
+        self.assertEqual((kept['ok'], [link['url'] for link in kept['refused']]), (False, [str(n) for n in range(11, 1, -1)]))
+
+    def test_a_refused_link_says_why_as_a_code(self):
+        inbox = Path(tempfile.mkdtemp())
+        links = [{'url': URL, 'name': 'Night', 'playlist': 'p1', 'seen': [], 'waiting': []}]
+        (inbox / '1.url').write_text(URL)
+        (inbox / '2.url').write_text(URL + '2')
+        refused = sync['shared'](links, inbox, Soulbeet([]), Navidrome(), lambda message: None)
+        self.assertEqual([(link['url'], link['why']) for link in refused], [(URL, 'followed'), (URL + '2', 'name')])
+
+    def test_a_track_that_never_arrived_stays_known(self):
+        link = {'url': URL, 'name': 'Night', 'playlist': 'night', 'seen': [], 'waiting': []}
+        soulbeet, navidrome = Soulbeet([track('Rowan', 'Night Train')]), Navidrome({'Night': []})
+        sync['follow'](link, soulbeet, navidrome, 1000)
+        sync['follow'](link, soulbeet, navidrome, 1000 + sync['GIVE_UP'])
+        self.assertEqual(link['missed'], [{'artist': 'Rowan', 'title': 'Night Train', 'at': 1000 + sync['GIVE_UP']}])
 
 
 if __name__ == '__main__':

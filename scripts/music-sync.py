@@ -33,7 +33,8 @@ didn't arrive within two hours. Those are not asked for again: search them in So
 A link shared from a phone (services/music-share) waits in APPDATA_DIR/music-sync/inbox: sync
 follows it first, as add does, and the phone hears how that went.
 
-The links are APPDATA_DIR/music-sync/links.json. With none followed and none shared sync reads
+The links are APPDATA_DIR/music-sync/links.json; pass.json beside it says when sync last ended, and
+which shared links it refused, for the share page. With none followed and none shared sync reads
 that file and stops. Run by the timer that scripts/bootstrap-host.sh installs, and at once when a
 link is shared.
 """
@@ -59,6 +60,16 @@ LOSSY_BACKEND = 'ytdlp'
 NAMELESS = 'YouTube Music Playlist'
 LOSSLESS = {'flac', 'wav', 'aiff', 'aif', 'ape', 'wv'}
 SHOWN = 10
+# What the share page can show of the past: each link's last tracks that never arrived, and refused links.
+MISSED, REFUSED = 20, 10
+
+
+class Refused(OSError):
+    """A link that isn't followed, with the reason as the share page's code for it."""
+
+    def __init__(self, why, message):
+        super().__init__(message)
+        self.why = why
 
 
 def key(track):
@@ -106,7 +117,22 @@ class Store:
 
     def save(self, links):
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(links, indent=1))
+        self.write(self.path, links)
+
+    def write(self, path, data):
+        """Whole or not at all: the share page reads these at any time."""
+        part = path.with_name(path.name + '.part')
+        part.write_text(json.dumps(data, indent=1))
+        part.replace(path)
+
+    def passed(self, fine, refused=()):
+        """Note that a pass ended, and the links it refused."""
+        path = self.path.with_name('pass.json')
+        try:
+            before = json.loads(path.read_text())['refused']
+        except (OSError, ValueError, KeyError):
+            before = []
+        self.write(path, {'at': int(time.time()), 'ok': fine, 'refused': (list(refused)[::-1] + before)[:REFUSED]})
 
 
 def playlist_named(navidrome, name):
@@ -130,11 +156,11 @@ def titled(preview):
 def add(links, soulbeet, navidrome, url, name=None, have_all=False):
     """The link to follow, appended to links, with what it prints."""
     if any(link['url'] == url for link in links):
-        raise OSError('That link is followed already (scripts/music-sync.py list).')
+        raise Refused('followed', 'That link is followed already (scripts/music-sync.py list).')
     preview = soulbeet.call('/api/playlists/import/preview', {'url': url})
     name = name or titled(preview)
     if any(link['name'].lower() == name.lower() for link in links):
-        raise OSError(f'Another link is followed into "{name}" already. Give this one a --name.')
+        raise Refused('name', f'Another link is followed into "{name}" already. Give this one a --name.')
     playlist = playlist_named(navidrome, name)
     songs = songs_of(navidrome, playlist) if playlist else []
     yours = [track for track in preview['tracks'] if have_all or held(music['credited'](track), songs)]
@@ -215,6 +241,9 @@ def follow(link, soulbeet, navidrome, now):
                 track['format'] = song.get('suffix', '')
     said = report(link, now)
     if said:
+        missed = [{'artist': track['artist'], 'title': track['title'], 'at': int(now)}
+                  for track in link['waiting'] if 'format' not in track]
+        link['missed'] = (missed + link.get('missed', []))[:MISSED]
         link['waiting'] = []
     return said
 
@@ -236,7 +265,9 @@ def sync(links, soulbeet, navidrome, say, now=None):
 
 def shared(links, inbox, soulbeet, navidrome, say):
     """Each link the share page left in the inbox, followed. The phone hears how it went, and a
-    link that was read or refused leaves the inbox; with Soulbeet away it waits for the next pass."""
+    link that was read or refused leaves the inbox; with Soulbeet away it waits for the next pass.
+    Returns the refused ones, for the share page."""
+    refused = []
     for file in sorted(inbox.glob('*.url')):
         url = file.read_text().strip()
         try:
@@ -249,8 +280,10 @@ def shared(links, inbox, soulbeet, navidrome, say):
             continue
         except (OSError, KeyError) as error:
             title, body, priority = 'The shared playlist was not followed', f'{error}\n{url}', 3
+            refused.append({'url': url, 'at': int(time.time()), 'why': getattr(error, 'why', 'unreadable')})
         file.unlink()
         say(ntfy['message'](title, body, priority=priority, group='media', tags=['musical_note']))
+    return refused
 
 
 def listed(links):
@@ -299,13 +332,17 @@ def main(argv=None):
                 print('\n'.join(add(links, soulbeet, server.navidrome, args.link, args.name, args.have_all)))
                 fine = True
             else:
-                shared(links, inbox, soulbeet, server.navidrome, server.say)
+                refused = shared(links, inbox, soulbeet, server.navidrome, server.say)
                 fine = sync(links, soulbeet, server.navidrome, server.say)
             store.save(links)
+            if args.action == 'sync':
+                store.passed(fine, refused)
             return 0 if fine else 1
         except (OSError, urllib.error.URLError, subprocess.CalledProcessError) as error:
             # Soulbeet or Navidrome is restarting, or the module is off: the next pass finds them.
             print(error, file=sys.stderr)
+            if args.action == 'sync':
+                store.passed(False)
             return 1
 
 

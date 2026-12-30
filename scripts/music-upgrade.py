@@ -34,11 +34,16 @@ With MUSIC_LOSSLESS_ALL=yes in .env nobody runs want: sync wants every lossy tra
 those it files later too, and forget is remembered. Soulseek is searched for a few tracks each
 pass, so a large library takes some days to go through.
 
+Each pass leaves what it found in APPDATA_DIR/music-sync/better.json, which the share page
+(services/music-share) serves. What somebody asks there, to forget a track or to search for one
+again, waits in the inbox beside it as a .better file, and sync does those first.
+
 The list is APPDATA_DIR/music-upgrade/wanted.json. Without the music-requests module nothing is
 wanted and sync does nothing. Run by the timer that scripts/bootstrap-host.sh installs, which with
 MUSIC_TIDY=yes also puts the music in order after each pass (scripts/music-tidy.py).
 """
 import argparse
+import hashlib
 import http.client
 import json
 import os
@@ -68,6 +73,8 @@ SEARCHES = 3
 # Copies that turn out to be another track before a wish is given up on.
 REFUSALS = 3
 DONE = 'Completed, Succeeded'
+# How many of the last tracks swapped in the share page can show.
+SWAPPED = 20
 # Why a person's client will never send the file. Its other refusals pass, such as a full queue.
 NEVER = re.compile(r'banned|file not shared', re.I)
 BEETS_CONFIG = '/tmp/music-upgrade-beets.yaml'
@@ -150,6 +157,37 @@ def states(transfers):
     return found
 
 
+def progress(transfers):
+    """{(username, filename): percent} of what is arriving now."""
+    return {(user['username'], file['filename']): int(file.get('percentComplete') or 0)
+            for user in transfers for folder in user.get('directories') or [] for file in folder.get('files') or []
+            if file['state'].startswith('InProgress')}
+
+
+def public_id(wish):
+    """What the share page calls a wish. beets gives a deleted track's number to the next one, so the
+    names go in too: an order for one track never reaches another."""
+    return hashlib.sha256(f"{wish['id']}|{wish['artist']}|{wish['title']}".encode()).hexdigest()[:12]
+
+
+def row(wish, percents):
+    """One wish as the share page shows it: no person's name and no path."""
+    shown = {'id': public_id(wish), 'artist': wish['artist'], 'title': wish['title'], 'format': wish['format']}
+    arriving = [percents[key] for key in ((s['username'], s['filename']) for s in wish['sources']) if key in percents]
+    if wish.get('stuck'):  # file_it's words when what arrived was another track
+        shown['state'] = 'wrong' if wish['stuck'].startswith('it was ') else 'unfiled'
+    elif arriving:
+        shown.update(state='downloading', percent=max(arriving))
+    elif wish['sources']:
+        shown['state'] = 'queued'
+    else:
+        shown['state'] = 'none' if wish.get('searched') else 'unsearched'
+    if wish.get('searched'):
+        shown['searched'] = int(wish['searched'])
+    shown['can'] = ['forget', 'search'] if shown['state'] in ('none', 'wrong', 'unfiled') else ['forget']
+    return shown
+
+
 def plan(wish, found, now):
     """What sync does with one wish: ("file", source), or ("wait", sources to queue again, whether
     to search Soulseek again)."""
@@ -209,6 +247,8 @@ class Server:
         self.everything = env.get('MUSIC_LOSSLESS_ALL', '').strip().lower() == 'yes'
         appdata = Path(env.get('APPDATA_DIR', '/srv/appdata'))
         self.list = appdata / 'music-upgrade/wanted.json'
+        # The share page's folder: there with the music-requests module.
+        self.shared = appdata / 'music-sync'
         self.library = appdata / 'soulbeet/beets-libraries/music' / self.user / '.beets_library.db'
         self.downloads = Path(env.get('SOULBEET_DOWNLOADS_DIR') or '/srv/media/library/soulbeet-downloads')
         self.navidrome_db = appdata / 'navidrome/navidrome.db'
@@ -225,6 +265,20 @@ class Server:
     def save(self, wishes):
         self.list.parent.mkdir(parents=True, exist_ok=True)
         self.list.write_text(json.dumps(wishes, indent=1))
+
+    def better(self):
+        """What the last pass left for the share page."""
+        try:
+            return json.loads((self.shared / 'better.json').read_text())
+        except (OSError, ValueError):
+            return {'at': None, 'ok': True, 'songs': [], 'swapped': []}
+
+    def show(self, better):
+        """Leave it for the share page, whole or not at all."""
+        if self.shared.is_dir():
+            part = self.shared / 'better.json.part'
+            part.write_text(json.dumps(better))
+            part.replace(self.shared / 'better.json')
 
     def tracks(self):
         """Soulbeet's library, read from the beets database on disk: no container starts."""
@@ -444,9 +498,10 @@ def file_it(server, wish, source):
             f"{where}- beets said: {wish['stuck']}\n"
             f"- The copy you had stays. scripts/music-upgrade.py forget \"{wish['title']}\" stops asking",
             priority=3, group='todo'))
-        spare = [s for s in wish['sources'] if s != source]  # a stuck wish is never looked at again
+        spare = [s for s in wish['sources'] if s != source]  # nothing looks at a stuck wish until somebody asks
         server.cancel(spare)
         server.discard(spare)
+        wish['sources'] = [source]
         return False
     server.tidy(path)
     if any(row['id'] == wish['id'] for row in server.tracks()):  # beets removes a duplicate it recognizes
@@ -463,6 +518,7 @@ def file_it(server, wish, source):
         print(f"{wish['title']}: filed, but Navidrome didn't answer ({error})", file=sys.stderr)
     server.cancel([s for s in wish['sources'] if s != source])
     server.discard(wish['sources'])
+    wish['became'] = new[0]['format']
     server.say(ntfy['message'](f"{wish['title']} is now lossless",
                                f"- {wish['artist']}: {wish['title']}, {wish['format']} → {new[0]['format']}",
                                priority=2, group='media', tags=['musical_note']))
@@ -470,21 +526,26 @@ def file_it(server, wish, source):
 
 
 def sync(server, now=None):
+    """One pass. Returns the tracks it swapped, for the share page."""
     wishes, everything = server.wishes(), getattr(server, 'everything', False)
     if not wishes and not everything:
-        return
+        return []
     rows = server.tracks()
     if not rows:  # no library to read (the module is off, or Soulbeet is moving it): touch nothing
-        return
+        return []
     if everything:
         wishes = wishes + unwanted(rows, wishes)
-    now, found, kept, searches = now or time.time(), server.transfers(), [], SEARCHES
+    now, found, kept, swapped, searches = now or time.time(), server.transfers(), [], [], SEARCHES
     # The wish searched longest ago goes first, so each gets its turn.
     for wish in sorted(wishes, key=lambda wish: wish.get('searched', 0)):
         if not any(row['id'] == wish['id'] for row in rows):  # deleted, or replaced by Soulbeet itself
             server.cancel(wish['sources'])
             continue
         if wish.get('stuck') or wish.get('forgotten'):
+            if wish.get('forgotten') and wish['sources']:  # an order of the share page's: its downloads are still asked for
+                server.cancel(wish['sources'])
+                server.discard(wish['sources'])
+                wish['sources'] = []
             kept.append(wish)
             continue
         never = [s for s in wish['sources'] if NEVER.search(found.get((s['username'], s['filename']), ''))]
@@ -496,6 +557,9 @@ def sync(server, now=None):
         if step[0] == 'file':
             if not file_it(server, wish, step[1]):
                 kept.append(wish)
+            else:
+                swapped.append({'artist': wish['artist'], 'title': wish['title'], 'from': wish['format'],
+                                'to': wish['became'], 'at': int(now)})
             continue
         for source in step[1]:
             server.queue(source)
@@ -508,6 +572,51 @@ def sync(server, now=None):
                 server.queue(source)
         kept.append(wish)
     server.save(kept)
+    return swapped
+
+
+def orders(server):
+    """Do what the share page was asked, before the pass and without slskd: forget a track, whose
+    downloads the pass then cancels, or put one first in line to be searched. The page hears at once."""
+    files = sorted((server.shared / 'inbox').glob('*.better'))
+    if not files:
+        return
+    wishes, better = server.wishes(), server.better()
+    for file in files:
+        try:
+            order = json.loads(file.read_text())
+            id, act = order['id'], order['do']
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        for wish in wishes:
+            if public_id(wish) != id or wish.get('forgotten'):
+                continue
+            if act == 'forget':
+                wish['forgotten'] = True
+                wish.pop('stuck', None)
+                better['songs'] = [song for song in better['songs'] if song['id'] != id]
+            elif act == 'search' and (wish.get('stuck') or not wish['sources']):
+                if wish.pop('stuck', None):  # what arrived was no good: another copy is looked for
+                    wish['refused'] = wish.get('refused', []) + [
+                        {'username': s['username'], 'filename': s['filename']} for s in wish['sources']]
+                    wish['sources'] = []
+                wish['searched'] = 0
+                for song in better['songs']:
+                    if song['id'] == id:
+                        song['pending'] = 'search'
+    server.save(wishes)
+    server.show(better)
+    for file in files:
+        file.unlink(missing_ok=True)
+
+
+def show(server, swapped, now=None):
+    """What the share page serves after a pass."""
+    wishes = [wish for wish in server.wishes() if not wish.get('forgotten')]
+    asked = any(wish['sources'] and not wish.get('stuck') for wish in wishes)
+    percents = progress(server.slskd('/transfers/downloads')) if asked else {}
+    server.show({'at': int(now or time.time()), 'ok': True, 'songs': [row(wish, percents) for wish in wishes],
+                 'swapped': (swapped[::-1] + server.better()['swapped'])[:SWAPPED]})
 
 
 def want(server, artist, title):
@@ -584,12 +693,15 @@ def main():
         elif args.action == 'status':
             status(server)
         else:
-            sync(server)
+            orders(server)
+            show(server, sync(server))
             if server.env.get('MUSIC_TIDY', '').strip().lower() == 'yes':
                 tidy = runpy.run_path(str(ROOT / 'scripts/music-tidy.py'))
                 tidy['tidy'](tidy['Library'](server))
     except (urllib.error.URLError, subprocess.CalledProcessError) as error:
         # slskd or Soulbeet is restarting, or the module is off: the next pass finds them.
+        if args.action == 'sync':
+            server.show({**server.better(), 'at': int(time.time()), 'ok': False})
         sys.exit(f"slskd or Soulbeet doesn't answer: {error}")
 
 

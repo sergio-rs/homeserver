@@ -420,6 +420,17 @@ video's link, meant for a DJ set whose tracks you want named, and leaves it in
 Nothing here reads those files: they are for a program of your own, which deletes each one it
 has dealt with.
 
+**Music requests from another app.** `music-share` also answers an app of your own, such as a desktop
+panel. `GET /api/requests` says in JSON which lists are followed and what is still coming to each, the
+links waiting or refused, and each better copy being looked for with a `state`: `downloading`,
+`queued`, `none` (nobody shares it), `unsearched`, `wrong` (it was another song) or `unfiled`. It is as
+fresh as the timers' last pass, which `checked` tells. `POST /api/links` takes `{"url": ...}`, and
+`POST /api/better` takes `{"id": ..., "do": "forget"}` or `"search"`, where the song's `can` lists it.
+Both want `Content-Type: application/json` and an `Origin` that is the page's own address, and answer
+204 when the order is taken, not when it is done. An install from before this needs
+`sudo scripts/bootstrap-host.sh` once for the orders to be done at once; without it they wait for the
+next pass, 10 minutes at most.
+
 **Check.** Ask for a track: it shows in Soulbeet's downloads, then in Navidrome after its next scan.
 
 **Goes wrong.** Searches that find nothing: slskd couldn't sign in to Soulseek. `docker logs slskd`

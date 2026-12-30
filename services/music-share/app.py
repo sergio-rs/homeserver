@@ -8,13 +8,19 @@ writes the link there). Anything that isn't a playlist's link is refused.
 With MUSIC_SHARE_SETS=yes it also takes a YouTube video's link, a DJ set to name the tracks of, and
 leaves it in the same inbox as <name>.set. Nothing of this server reads those: they are for a
 program of your own (docs/runbook.md, "Music requests").
+
+/api/requests gives another app of yours the same as JSON, with the better copies being looked for,
+and /api/links and /api/better take its orders (docs/runbook.md, "Music requests from another app").
+This page still only writes the inbox: scripts/music-sync.py and scripts/music-upgrade.py do the work.
 """
+import hashlib
 import html
 import http.server
 import json
 import os
 import re
 import secrets
+import threading
 import time
 import urllib.parse
 from pathlib import Path
@@ -22,6 +28,10 @@ from pathlib import Path
 PORT = int(os.environ.get("PORT", "8080"))
 DATA = Path(os.environ.get("DATA", "/data"))
 MAX_BODY = 64 << 10
+# Orders that can wait at once: the scripts take them in minutes.
+MAX_WAITING = 50
+ORDERS = threading.Lock()
+STATES = ("downloading", "queued", "none", "unsearched", "wrong", "unfiled")
 SETS = os.environ.get("MUSIC_SHARE_SETS") == "yes"
 SPANISH = os.environ.get("MEDIA_LANGUAGE", "").startswith("es")
 NAME = "Compartir música" if SPANISH else "Music share"
@@ -144,14 +154,86 @@ def save(link, data=None, kind="url"):
     return name
 
 
-def followed(data=None):
-    """The lists scripts/music-sync.py follows, as rows of the page."""
+def read(name, otherwise=None):
+    """One of the files the scripts leave."""
     try:
-        links = json.loads(((data or DATA) / "links.json").read_text())
+        return json.loads((DATA / name).read_text())
     except (OSError, ValueError):
-        return ""
+        return otherwise
+
+
+def waiting(kind):
+    """[(what it says, when)] of the inbox's files of that kind."""
+    found = []
+    for file in sorted((DATA / "inbox").glob(f"*.{kind}")):
+        try:
+            found.append((file.read_text().strip(), int(file.stat().st_mtime)))
+        except OSError:  # taken meanwhile
+            pass
+    return found
+
+
+def ordered():
+    """{song id: what was asked for it} of the orders nobody did yet."""
+    return {order["id"]: order["do"] for order in (json.loads(text) for text, _ in waiting("better"))}
+
+
+def requests():
+    """What /api/requests answers."""
+    links, last, better, orders = read("links.json"), read("pass.json"), read("better.json"), ordered()
+    songs = [{**song, "pending": orders[song["id"]]} if song["id"] in orders else song
+             for song in better["songs"]] if better else []
+    return {
+        "version": 1,
+        "checked": {"followed": last and {"at": last["at"], "ok": last["ok"]},
+                    "better": better and {"at": better["at"], "ok": better["ok"]}},
+        "followed": links and [{
+            "name": link["name"], "url": link["url"], "playlist": link.get("playlist"), "tracks": len(link.get("seen") or []),
+            "coming": [{"artist": track["artist"], "title": track["title"], "since": int(track["since"])}
+                       for track in link.get("waiting") or [] if "format" not in track],
+            "missing": link.get("missed") or []} for link in links],
+        "inbox": {"waiting": [{"url": url, "at": at} for url, at in waiting("url")],
+                  "refused": last["refused"] if last else []},
+        "better": better and {"counts": {state: sum(song["state"] == state for song in songs) for state in STATES},
+                              "songs": songs, "swapped": better["swapped"]},
+    }
+
+
+def order(path, body):
+    """Takes one order from another app into the inbox: (status, the reason as a code)."""
+    if path == "/api/links":
+        if not isinstance(body.get("url"), str):
+            return 400, "request"
+        link = playlist(body["url"])
+        if not link:
+            return 400, "link"
+        if any(link == other["url"] for other in read("links.json", [])) or any(link == url for url, _ in waiting("url")):
+            return 409, "followed"
+        text, kind = link, "url"
+    else:
+        id, act = body.get("id"), body.get("do")
+        if not isinstance(id, str) or act not in ("forget", "search"):
+            return 400, "request"
+        song = next((song for song in (read("better.json") or {"songs": []})["songs"] if song["id"] == id), None)
+        if not song:
+            return 404, "song"
+        if act not in song["can"] or "pending" in song or id in ordered():
+            return 409, "busy"
+        text, kind = json.dumps({"id": id, "do": act}), "better"
+    try:
+        if sum(1 for _ in (DATA / "inbox").glob("*")) >= MAX_WAITING:
+            return 503, "full"
+        print("saved", save(text, kind=kind), text, flush=True)
+    except OSError as error:
+        print(f"the inbox can't be written: {error}", flush=True)
+        return 503, "inbox"
+    return 204, None
+
+
+def followed():
+    """The lists scripts/music-sync.py follows, as rows of the page."""
     rows = ""
-    for link in links:
+    for link in read("links.json", []):
         coming = sum("format" not in track for track in link.get("waiting") or [])
         count = f"{len(link.get('seen') or [])} {TEXT['tracks']}" + (f" · {coming} {TEXT['coming']}" if coming else "")
         rows += f"<li><strong>{html.escape(str(link.get('name', '')))}</strong><span>{count}</span></li>"
@@ -177,20 +259,52 @@ placeholder="https://music.youtube.com/playlist?list=…"></label>
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
-    def reply(self, status, body=b"", content_type="text/html; charset=utf-8", cache=False):
+    def reply(self, status, body=b"", content_type="text/html; charset=utf-8", cache=False, tag=None):
         self.send_response(status)
-        self.send_header("Content-Type", content_type)
+        if status not in (204, 304):
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
         if cache:
             self.send_header("Cache-Control", "max-age=86400")
-        self.send_header("Content-Length", str(len(body)))
+        if tag:
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("ETag", tag)
         self.end_headers()
         self.wfile.write(body)
+
+    def api(self, path):
+        """An order from another app. The origin and the type keep out a page somebody else made."""
+        def refuse(status, code):
+            self.close_connection = True  # the body may not have been read
+            self.reply(status, json.dumps({"error": code}).encode(), "application/json")
+        if (urllib.parse.urlsplit(self.headers.get("Origin", "")).netloc != self.headers.get("Host")
+                or self.headers.get_content_type() != "application/json"):
+            return refuse(403, "origin")
+        length = self.headers.get("Content-Length", "")
+        if not re.fullmatch(r"[0-9]{1,9}", length):
+            return refuse(400, "request")
+        if int(length) > MAX_BODY:
+            return refuse(413, "request")
+        try:
+            body = json.loads(self.rfile.read(int(length)))
+        except (ValueError, RecursionError):
+            body = None
+        if not isinstance(body, dict):
+            return refuse(400, "request")
+        with ORDERS:
+            status, code = order(path, body)
+        return refuse(status, code) if code else self.reply(status)
 
     def do_GET(self):
         path = self.path.split("?")[0]
         if path == "/":
             query = self.path.partition("?")[2]
             return self.reply(200, page(query if query in NOTES else ""))
+        if path == "/api/requests":
+            body = json.dumps(requests()).encode()
+            tag = f'"{hashlib.sha256(body).hexdigest()[:20]}"'
+            same = self.headers.get("If-None-Match") == tag
+            return self.reply(304 if same else 200, b"" if same else body, "application/json", tag=tag)
         if path == "/manifest.webmanifest":
             return self.reply(200, MANIFEST, "application/manifest+json")
         if path == "/sw.js":
@@ -200,6 +314,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.reply(404, b"not found", "text/plain")
 
     def do_POST(self):
+        if self.path in ("/api/links", "/api/better"):
+            return self.api(self.path)
         if self.path.split("?")[0] != "/share":
             return self.reply(404, b"not found", "text/plain")
         length = int(self.headers.get("Content-Length") or 0)
