@@ -168,7 +168,7 @@ def waiting(kind):
     for file in sorted((DATA / "inbox").glob(f"*.{kind}")):
         try:
             found.append((file.read_text().strip(), int(file.stat().st_mtime)))
-        except OSError:  # taken meanwhile
+        except (OSError, ValueError):  # taken meanwhile, or not text
             pass
     return found
 

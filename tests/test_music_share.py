@@ -176,6 +176,7 @@ class ApiTests(unittest.TestCase):
         (self.data / "inbox").mkdir()
         for n, text in enumerate(("[", "{}", "[]", '{"id": [], "do": "forget"}')):
             (self.data / f"inbox/{n}.better").write_text(text)
+        (self.data / "inbox/9.better").write_bytes(b"\xff\xfe")
         self.assertEqual(self.ask("/api/requests")[0], 200)
         self.assertEqual(self.ask("/api/better", {"id": "aa", "do": "forget"})[0], 204)
 
