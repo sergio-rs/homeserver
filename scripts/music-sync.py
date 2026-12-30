@@ -256,7 +256,11 @@ def follow(link, soulbeet, navidrome, now):
     if said:
         missed = [{'artist': track['artist'], 'title': track['title'], 'duration_s': track.get('duration_s'), 'at': int(now)}
                   for track in link['waiting'] if 'format' not in track]
-        link['missed'] = (missed + link.get('missed', []))[:MISSED]
+        # A link can hold a track twice: it is missing once.
+        known = {}
+        for track in missed + link.get('missed', []):
+            known.setdefault(key(track), track)
+        link['missed'] = list(known.values())[:MISSED]
         link['waiting'] = []
     return said
 
@@ -308,6 +312,8 @@ def orders(inbox, act):
             order = json.loads(file.read_text())
             if order['do'] == act:
                 found.append((file, order))
+            elif order['do'] not in ('unfollow', 'search'):
+                raise ValueError(order['do'])
         except (ValueError, KeyError, TypeError):
             file.unlink()
     return found

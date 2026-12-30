@@ -310,10 +310,20 @@ class SharePageTests(unittest.TestCase):
                 sync['search']([link], inbox, soulbeet, Navidrome({'Night': []}), lambda links: None, 1000)
             self.assertEqual((len(list(inbox.iterdir())), link['missed'][1]['at'], link['waiting']), (left, at, []))
 
+    def test_a_track_the_link_holds_twice_is_missing_once(self):
+        link = {'url': URL, 'name': 'Night', 'playlist': 'night', 'seen': [], 'waiting': [],
+                'missed': [{'artist': 'Ash', 'title': 'Morning', 'duration_s': 300, 'at': 5},
+                           {'artist': 'Rowan', 'title': 'Night Train', 'duration_s': 300, 'at': 4}]}
+        soulbeet, navidrome = Soulbeet([track('Rowan', 'Night Train')] * 2), Navidrome({'Night': []})
+        sync['follow'](link, soulbeet, navidrome, 1000)
+        sync['follow'](link, soulbeet, navidrome, 1000 + sync['GIVE_UP'])
+        self.assertEqual([(t['title'], t['at']) for t in link['missed']], [('Night Train', 1000 + sync['GIVE_UP']), ('Morning', 5)])
+
     def test_only_the_list_asked_about_is_no_longer_followed(self):
         links = [{'url': URL, 'name': 'Night'}, {'url': URL + '2', 'name': 'Day'}]
         inbox = self.order(url=URL, do='unfollow')
         (inbox / '2.followed').write_text('[')
+        (inbox / '3.followed').write_text(json.dumps({'url': URL, 'do': 'play'}))
         sync['unfollow'](links, inbox, lambda links: None)
         self.assertEqual(([link['name'] for link in links], list(inbox.iterdir())), (['Day'], []))
 
