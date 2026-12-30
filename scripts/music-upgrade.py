@@ -184,6 +184,8 @@ def row(wish, percents):
         shown['state'] = 'none' if wish.get('searched') else 'unsearched'
     if wish.get('searched'):
         shown['searched'] = int(wish['searched'])
+    if wish.get('asked'):
+        shown['pending'] = 'search'
     shown['can'] = ['forget', 'search'] if shown['state'] in ('none', 'wrong', 'unfiled') else ['forget']
     return shown
 
@@ -198,7 +200,7 @@ def plan(wish, found, now):
             return 'file', source
         if state is None or state.startswith('Completed'):
             again.append(source)
-    return 'wait', again, not wish['sources'] and now - wish.get('searched', 0) >= DAY
+    return 'wait', again, not wish['sources'] and (bool(wish.get('asked')) or now - wish.get('searched', 0) >= DAY)
 
 
 def wish_for(track, now=0):
@@ -536,8 +538,8 @@ def sync(server, now=None):
     if everything:
         wishes = wishes + unwanted(rows, wishes)
     now, found, kept, swapped, searches = now or time.time(), server.transfers(), [], [], SEARCHES
-    # The wish searched longest ago goes first, so each gets its turn.
-    for wish in sorted(wishes, key=lambda wish: wish.get('searched', 0)):
+    # One somebody asked for goes first, then the one searched longest ago, so each gets its turn.
+    for wish in sorted(wishes, key=lambda wish: (not wish.get('asked'), wish.get('searched', 0))):
         if not any(row['id'] == wish['id'] for row in rows):  # deleted, or replaced by Soulbeet itself
             server.cancel(wish['sources'])
             continue
@@ -566,6 +568,7 @@ def sync(server, now=None):
         if step[2] and searches:
             searches -= 1
             wish['searched'] = now
+            wish.pop('asked', None)
             refused = [(s['username'], s['filename']) for s in wish.get('refused', []) + wish.get('never', [])]
             wish['sources'] = [s for s in server.search(wish) if (s['username'], s['filename']) not in refused]
             for source in wish['sources']:
@@ -594,13 +597,14 @@ def orders(server):
             if act == 'forget':
                 wish['forgotten'] = True
                 wish.pop('stuck', None)
+                wish.pop('asked', None)
                 better['songs'] = [song for song in better['songs'] if song['id'] != id]
             elif act == 'search' and (wish.get('stuck') or not wish['sources']):
                 if wish.pop('stuck', None):  # what arrived was no good: another copy is looked for
                     wish['refused'] = wish.get('refused', []) + [
                         {'username': s['username'], 'filename': s['filename']} for s in wish['sources']]
                     wish['sources'] = []
-                wish['searched'] = 0
+                wish['asked'] = True  # until it is searched, which with many asked for takes more than one pass
                 for song in better['songs']:
                     if song['id'] == id:
                         song['pending'] = 'search'
@@ -670,6 +674,7 @@ def forget(server, title):
         # Kept, marked, so MUSIC_LOSSLESS_ALL doesn't want it again; want brings it back.
         wish.update(forgotten=True, sources=[])
         wish.pop('stuck', None)
+        wish.pop('asked', None)
         print(f"{wish['artist']}: {wish['title']}: no longer wanted.")
     server.save(wishes)
 

@@ -432,6 +432,21 @@ class SharePageTests(unittest.TestCase):
         self.assertEqual(server.asked[0], ('search', 'Night Train'))
         self.assertFalse(any('pending' in song for song in server.better()['songs']))
 
+    def test_more_searches_than_a_pass_makes_stay_pending_until_their_turn(self):
+        never = [wish(id=n, title=f'Night Train {n}', sources=[], searched=0) for n in range(10, 15)]
+        asked = [wish(id=n, title=f'Morning {n}', sources=[], searched=NOW) for n in range(20, 25)]
+        server = self.server([*never, *asked])
+        upgrade['show'](server, [], NOW)
+        for n, one in enumerate(asked):
+            (self.shared / f'inbox/{n}.better').write_text(json.dumps({'id': upgrade['public_id'](one), 'do': 'search'}))
+        upgrade['orders'](server)
+        upgrade['show'](server, upgrade['sync'](server, NOW), NOW)
+        self.assertEqual([title for _, title in server.asked], ['Morning 20', 'Morning 21', 'Morning 22'])
+        waiting = [song for song in server.better()['songs'] if song.get('pending')]
+        self.assertEqual([(song['title'], song['state']) for song in waiting], [('Morning 23', 'none'), ('Morning 24', 'none')])
+        upgrade['sync'](server, NOW)
+        self.assertEqual([title for _, title in server.asked[3:]], ['Morning 23', 'Morning 24', 'Night Train 10'])
+
     def test_after_a_wrong_copy_another_one_is_looked_for(self):
         server = self.server([wish(stuck='it was Ash: Morning, and was deleted')], results=[source(), source('birch')])
         self.order(server.kept[0], 'search')

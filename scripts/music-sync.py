@@ -34,8 +34,8 @@ A link shared from a phone (services/music-share) waits in APPDATA_DIR/music-syn
 follows it first, as add does, and the phone hears how that went.
 
 The links are APPDATA_DIR/music-sync/links.json; pass.json beside it says when sync last ended, and
-which shared links it refused, for the share page. With none followed and none shared sync reads
-that file and stops. Run by the timer that scripts/bootstrap-host.sh installs, and at once when a
+which shared links it refused, for the share page. With none followed and none shared sync
+only notes that it ran. Run by the timer that scripts/bootstrap-host.sh installs, and at once when a
 link is shared.
 """
 import argparse
@@ -263,10 +263,10 @@ def sync(links, soulbeet, navidrome, say, now=None):
     return fine
 
 
-def shared(links, inbox, soulbeet, navidrome, say):
+def shared(links, inbox, soulbeet, navidrome, say, keep=lambda links: None):
     """Each link the share page left in the inbox, followed. The phone hears how it went, and a
     link that was read or refused leaves the inbox; with Soulbeet away it waits for the next pass.
-    Returns the refused ones, for the share page."""
+    keep saves the links before one leaves the inbox. Returns the refused ones, for the share page."""
     refused = []
     for file in sorted(inbox.glob('*.url')):
         url = file.read_text().strip()
@@ -281,6 +281,7 @@ def shared(links, inbox, soulbeet, navidrome, say):
         except (OSError, KeyError) as error:
             title, body, priority = 'The shared playlist was not followed', f'{error}\n{url}', 3
             refused.append({'url': url, 'at': int(time.time()), 'why': getattr(error, 'why', 'unreadable')})
+        keep(links)
         file.unlink()
         say(ntfy['message'](title, body, priority=priority, group='media', tags=['musical_note']))
     return refused
@@ -313,6 +314,8 @@ def main(argv=None):
     if args.action == 'list' or (args.action == 'sync' and not links and not any(inbox.glob('*.url'))):
         if args.action == 'list':
             print('\n'.join(listed(links)))
+        elif store.path.parent.is_dir():
+            store.passed(True)
         return 0
     store.path.parent.mkdir(parents=True, exist_ok=True)
     with open(store.path.with_suffix('.lock'), 'w') as lock:
@@ -332,7 +335,7 @@ def main(argv=None):
                 print('\n'.join(add(links, soulbeet, server.navidrome, args.link, args.name, args.have_all)))
                 fine = True
             else:
-                refused = shared(links, inbox, soulbeet, server.navidrome, server.say)
+                refused = shared(links, inbox, soulbeet, server.navidrome, server.say, store.save)
                 fine = sync(links, soulbeet, server.navidrome, server.say)
             store.save(links)
             if args.action == 'sync':

@@ -175,12 +175,21 @@ def waiting(kind):
 
 def ordered():
     """{song id: what was asked for it} of the orders nobody did yet."""
-    return {order["id"]: order["do"] for order in (json.loads(text) for text, _ in waiting("better"))}
+    found = {}
+    for text, _ in waiting("better"):
+        try:
+            order = json.loads(text)
+            found[order["id"]] = order["do"]
+        except (ValueError, KeyError, TypeError):  # not one of this page's: the script drops it
+            pass
+    return found
 
 
 def requests():
     """What /api/requests answers."""
-    links, last, better, orders = read("links.json"), read("pass.json"), read("better.json"), ordered()
+    # The inbox first: a script writes what it did before it takes the order away, so nothing is seen in neither.
+    orders, coming = ordered(), waiting("url")
+    links, last, better = read("links.json"), read("pass.json"), read("better.json")
     songs = [{**song, "pending": orders[song["id"]]} if song["id"] in orders else song
              for song in better["songs"]] if better else []
     return {
@@ -192,7 +201,7 @@ def requests():
             "coming": [{"artist": track["artist"], "title": track["title"], "since": int(track["since"])}
                        for track in link.get("waiting") or [] if "format" not in track],
             "missing": link.get("missed") or []} for link in links],
-        "inbox": {"waiting": [{"url": url, "at": at} for url, at in waiting("url")],
+        "inbox": {"waiting": [{"url": url, "at": at} for url, at in coming],
                   "refused": last["refused"] if last else []},
         "better": better and {"counts": {state: sum(song["state"] == state for song in songs) for state in STATES},
                               "songs": songs, "swapped": better["swapped"]},
@@ -207,7 +216,7 @@ def order(path, body):
         link = playlist(body["url"])
         if not link:
             return 400, "link"
-        if any(link == other["url"] for other in read("links.json", [])) or any(link == url for url, _ in waiting("url")):
+        if any(link == url for url, _ in waiting("url")) or any(link == other["url"] for other in read("links.json", [])):
             return 409, "followed"
         text, kind = link, "url"
     else:

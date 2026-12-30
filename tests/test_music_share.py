@@ -172,6 +172,13 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(refused.exception.code, 403, headers)
         self.assertEqual(self.waiting("better"), [])
 
+    def test_a_file_that_is_not_an_order_breaks_nothing(self):
+        (self.data / "inbox").mkdir()
+        for n, text in enumerate(("[", "{}", "[]", '{"id": [], "do": "forget"}')):
+            (self.data / f"inbox/{n}.better").write_text(text)
+        self.assertEqual(self.ask("/api/requests")[0], 200)
+        self.assertEqual(self.ask("/api/better", {"id": "aa", "do": "forget"})[0], 204)
+
     def test_a_full_inbox_says_so(self):
         for n in range(G["MAX_WAITING"]):
             app["save"](f"https://open.spotify.com/playlist/{n}")

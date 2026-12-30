@@ -6,6 +6,7 @@ import json
 import runpy
 import tempfile
 import unittest
+import unittest.mock
 import urllib.error
 from pathlib import Path
 
@@ -255,6 +256,13 @@ class SharePageTests(unittest.TestCase):
         kept = json.loads(store.path.with_name('pass.json').read_text())
         self.assertEqual((kept['ok'], [link['url'] for link in kept['refused']]), (False, [str(n) for n in range(11, 1, -1)]))
 
+    def test_a_pass_with_nothing_to_follow_is_noted_too(self):
+        appdata = Path(tempfile.mkdtemp())
+        (appdata / 'music-sync').mkdir()
+        with unittest.mock.patch.dict(sync['ntfy'], load_env=lambda: {'APPDATA_DIR': str(appdata)}):
+            self.assertEqual(sync['main'](['sync']), 0)
+        self.assertTrue(json.loads((appdata / 'music-sync/pass.json').read_text())['ok'])
+
     def test_a_refused_link_says_why_as_a_code(self):
         inbox = Path(tempfile.mkdtemp())
         links = [{'url': URL, 'name': 'Night', 'playlist': 'p1', 'seen': [], 'waiting': []}]
@@ -262,6 +270,13 @@ class SharePageTests(unittest.TestCase):
         (inbox / '2.url').write_text(URL + '2')
         refused = sync['shared'](links, inbox, Soulbeet([]), Navidrome(), lambda message: None)
         self.assertEqual([(link['url'], link['why']) for link in refused], [(URL, 'followed'), (URL + '2', 'name')])
+
+    def test_a_followed_link_is_saved_before_it_leaves_the_inbox(self):
+        inbox, kept = Path(tempfile.mkdtemp()), []
+        (inbox / '1.url').write_text(URL)
+        sync['shared']([], inbox, Soulbeet([]), Navidrome(), lambda message: None,
+                       lambda links: kept.append((links[0]['url'], (inbox / '1.url').exists())))
+        self.assertEqual(kept, [(URL, True)])
 
     def test_a_track_that_never_arrived_stays_known(self):
         link = {'url': URL, 'name': 'Night', 'playlist': 'night', 'seen': [], 'waiting': []}
