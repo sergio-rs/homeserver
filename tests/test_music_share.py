@@ -119,7 +119,7 @@ class ApiTests(unittest.TestCase):
     def test_it_tells_what_is_followed_and_what_is_looked_for(self):
         said = self.ask("/api/requests")[1]
         self.assertEqual(said["followed"], [{"name": "Night", "url": "https://open.spotify.com/playlist/a", "playlist": "p1", "tracks": 2,
-                                             "coming": [{"artist": "Rowan", "title": "Night Train", "since": 5}], "missing": []}])
+                                             "coming": [{"artist": "Rowan", "title": "Night Train", "since": 5}], "missing": [], "can": ["unfollow"]}])
         self.assertEqual(said["better"]["counts"],
                          {"downloading": 0, "queued": 1, "none": 1, "unsearched": 0, "wrong": 0, "unfiled": 0})
         self.assertEqual(said["checked"], {"followed": None, "better": {"at": 9, "ok": True}})
@@ -149,6 +149,39 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(self.ask("/api/better", body)[:2], (400, {"error": "request"}), str(body)[:40])
         self.assertEqual(self.waiting("better"), [])
 
+    def lost(self, **changes):
+        self.leave("links.json", [{"url": "https://x/a", "name": "Night", "playlist": "p1", "seen": [], "waiting": [],
+                                   "missed": [{"artist": "Rowan", "title": "Morning", "duration_s": 300, "at": 7}], **changes}])
+        return self.ask("/api/requests")[1]["followed"][0]["missing"][0]
+
+    def test_a_lost_track_can_be_looked_for_again_once(self):
+        song = self.lost()
+        script = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/music-sync.py"))
+        self.assertEqual(song, {"id": script["missed_id"]({"url": "https://x/a"}, {"artist": "Rowan", "title": "Morning", "duration_s": 300}),
+                                "artist": "Rowan", "title": "Morning", "at": 7, "can": ["search"]})
+        order = {"url": "https://x/a", "do": "search", "id": song["id"]}
+        self.assertEqual(self.ask("/api/followed", order)[0], 204)
+        self.assertEqual([json.loads(text) for text in self.waiting("followed")], [order])
+        link = self.ask("/api/requests")[1]["followed"][0]
+        self.assertEqual((link["missing"][0]["pending"], "pending" in link), ("search", False))
+        self.assertEqual(self.ask("/api/followed", order)[:2], (409, {"error": "busy"}))
+        self.assertEqual(self.ask("/api/followed", {**order, "id": "zz"})[:2], (404, {"error": "song"}))
+
+    def test_a_list_is_unfollowed_once_and_nothing_more_is_asked_of_it(self):
+        song, order = self.lost(), {"url": "https://x/a", "do": "unfollow"}
+        self.assertEqual(self.ask("/api/followed", order)[0], 204)
+        self.assertEqual(self.ask("/api/requests")[1]["followed"][0]["pending"], "unfollow")
+        self.assertEqual(self.ask("/api/followed", order)[0], 409)
+        self.assertEqual(self.ask("/api/followed", {**order, "do": "search", "id": song["id"]})[0], 409)
+        self.assertEqual(self.ask("/api/followed", {**order, "url": "https://x/b"})[:2], (404, {"error": "list"}))
+        for body in ({"url": "https://x/a", "do": "search"}, {"url": 1, "do": "unfollow"}, {"url": "https://x/a", "do": "forget"}):
+            self.assertEqual(self.ask("/api/followed", body)[:2], (400, {"error": "request"}))
+
+    def test_without_a_playlist_yet_there_is_nowhere_to_put_a_lost_track(self):
+        song = self.lost(playlist=None)
+        self.assertEqual(song["can"], [])
+        self.assertEqual(self.ask("/api/followed", {"url": "https://x/a", "do": "search", "id": song["id"]})[0], 409)
+
     def test_a_link_is_taken_once(self):
         link = {"url": "https://music.youtube.com/playlist?list=PL_ab&si=who"}
         self.assertEqual(self.ask("/api/links", link)[0], 204)
@@ -176,6 +209,7 @@ class ApiTests(unittest.TestCase):
         (self.data / "inbox").mkdir()
         for n, text in enumerate(("[", "{}", "[]", '{"id": [], "do": "forget"}')):
             (self.data / f"inbox/{n}.better").write_text(text)
+        (self.data / "inbox/8.followed").write_text('{"do": "search", "url": "https://x/a"}')
         (self.data / "inbox/9.better").write_bytes(b"\xff\xfe")
         self.assertEqual(self.ask("/api/requests")[0], 200)
         self.assertEqual(self.ask("/api/better", {"id": "aa", "do": "forget"})[0], 204)

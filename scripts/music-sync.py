@@ -28,10 +28,12 @@ for such a track itself, once, and puts it in the playlist when it lands;
 scripts/music-upgrade.py then swaps it for a lossless copy if one ever gets through.
 
 The phone hears once per batch (the media group): how many arrived lossless and lossy, and which
-didn't arrive within two hours. Those are not asked for again: search them in Soulbeet.
+didn't arrive within two hours. Those are not asked for again by themselves.
 
 A link shared from a phone (services/music-share) waits in APPDATA_DIR/music-sync/inbox: sync
-follows it first, as add does, and the phone hears how that went.
+follows it first, as add does, and the phone hears how that went. What the page's API was asked
+about a list waits there too, as a .followed file: to stop following it, as remove does, or to ask
+Soulbeet once more for a track that didn't arrive.
 
 The links are APPDATA_DIR/music-sync/links.json; pass.json beside it says when sync last ended, and
 which shared links it refused, for the share page. With none followed and none shared sync
@@ -40,6 +42,7 @@ link is shared.
 """
 import argparse
 import fcntl
+import hashlib
 import json
 import runpy
 import subprocess
@@ -75,6 +78,11 @@ class Refused(OSError):
 def key(track):
     """What tells one track of a link from another, as the link gives it."""
     return f"{track['artist']}|{track['title']}|{track.get('duration_s')}"
+
+
+def missed_id(link, track):
+    """What the share page calls a track of the link that never arrived."""
+    return hashlib.sha256(f"{link['url']}|{key(track)}".encode()).hexdigest()[:12]
 
 
 def held(track, songs):
@@ -216,22 +224,27 @@ def rescue(link, soulbeet, navidrome):
             track['lossy'] = lossy(soulbeet, track)
 
 
+def ask(link, tracks, soulbeet, navidrome, now):
+    """Hands Soulbeet those tracks, for the link's playlist, and waits for them."""
+    sent = music['named_right'](tracks, navidrome)
+    target = ({'kind': 'existing', 'playlist_id': link['playlist']} if link.get('playlist')
+              else {'kind': 'create', 'name': link['name']})
+    done = soulbeet.call('/api/playlists/import/commit', {'req': {
+        'target': target, 'tracks': [music['wanted'](track) for track in sent]}})
+    link['playlist'] = (done or {}).get('playlist_id') or link.get('playlist') or playlist_named(navidrome, link['name'])
+    link['waiting'] = (link.get('waiting') or []) + [
+        {'artist': track['artist'], 'title': track['title'], 'duration_s': track.get('duration_s'), 'since': now,
+         'batch': (done or {}).get('batch_id')}
+        for track in sent]
+
+
 def follow(link, soulbeet, navidrome, now):
     """One link's pass: new tracks handed to Soulbeet, and the batch's notification when it is whole."""
     preview = soulbeet.call('/api/playlists/import/preview', {'url': link['url']})
     new = [track for track in preview['tracks'] if key(track) not in link['seen']]
     if new:
-        sent = music['named_right'](new, navidrome)
-        target = ({'kind': 'existing', 'playlist_id': link['playlist']} if link.get('playlist')
-                  else {'kind': 'create', 'name': link['name']})
-        done = soulbeet.call('/api/playlists/import/commit', {'req': {
-            'target': target, 'tracks': [music['wanted'](track) for track in sent]}})
-        link['playlist'] = (done or {}).get('playlist_id') or link.get('playlist') or playlist_named(navidrome, link['name'])
+        ask(link, new, soulbeet, navidrome, now)
         link['seen'] += [key(track) for track in new]
-        link['waiting'] = (link.get('waiting') or []) + [
-            {'artist': track['artist'], 'title': track['title'], 'duration_s': track.get('duration_s'), 'since': now,
-             'batch': (done or {}).get('batch_id')}
-            for track in sent]
     if link.get('waiting') and link.get('playlist'):
         rescue(link, soulbeet, navidrome)
         songs = songs_of(navidrome, link['playlist'])
@@ -241,7 +254,7 @@ def follow(link, soulbeet, navidrome, now):
                 track['format'] = song.get('suffix', '')
     said = report(link, now)
     if said:
-        missed = [{'artist': track['artist'], 'title': track['title'], 'at': int(now)}
+        missed = [{'artist': track['artist'], 'title': track['title'], 'duration_s': track.get('duration_s'), 'at': int(now)}
                   for track in link['waiting'] if 'format' not in track]
         link['missed'] = (missed + link.get('missed', []))[:MISSED]
         link['waiting'] = []
@@ -287,6 +300,48 @@ def shared(links, inbox, soulbeet, navidrome, say, keep=lambda links: None):
     return refused
 
 
+def orders(inbox, act):
+    """[(its file, what it says)] of the page's orders of that kind. One that can't be read is dropped."""
+    found = []
+    for file in sorted(inbox.glob('*.followed')):
+        try:
+            order = json.loads(file.read_text())
+            if order['do'] == act:
+                found.append((file, order))
+        except (ValueError, KeyError, TypeError):
+            file.unlink()
+    return found
+
+
+def unfollow(links, inbox, keep):
+    """The lists the page was asked to stop following, taken out of links. Needs nobody else awake."""
+    for file, order in orders(inbox, 'unfollow'):
+        links[:] = [link for link in links if link['url'] != order.get('url')]
+        keep(links)
+        file.unlink()
+
+
+def search(links, inbox, soulbeet, navidrome, keep, now=None):
+    """The tracks the page was asked to look for once more, handed to Soulbeet. With it away they wait."""
+    now = now or time.time()
+    for file, order in orders(inbox, 'search'):
+        for link in links:
+            if link['url'] != order.get('url') or not link.get('playlist'):
+                continue
+            for track in [track for track in link.get('missed') or [] if missed_id(link, track) == order.get('id')]:
+                try:
+                    ask(link, [track], soulbeet, navidrome, now)
+                    link['missed'].remove(track)
+                except urllib.error.URLError as error:
+                    print(f"{track['title']}: {error}", file=sys.stderr)
+                    return
+                except (OSError, KeyError) as error:
+                    print(f"{track['title']}: {error}", file=sys.stderr)
+                    track['at'] = int(now)
+        keep(links)
+        file.unlink()
+
+
 def listed(links):
     said = []
     for link in links:
@@ -311,7 +366,8 @@ def main(argv=None):
     store = Store(env)
     links = store.load()
     inbox = store.path.parent / 'inbox'
-    if args.action == 'list' or (args.action == 'sync' and not links and not any(inbox.glob('*.url'))):
+    if args.action == 'list' or (args.action == 'sync' and not links
+                                 and not any(inbox.glob('*.url')) and not any(inbox.glob('*.followed'))):
         if args.action == 'list':
             print('\n'.join(listed(links)))
         elif store.path.parent.is_dir():
@@ -329,6 +385,8 @@ def main(argv=None):
                 store.save(kept)
                 print(f'"{args.name}" is no longer followed. The playlist and its music stay.')
                 return 0
+            if args.action == 'sync':
+                unfollow(links, inbox, store.save)
             server = upgrade['Server'](env)
             soulbeet = music['Soulbeet'](env)
             if args.action == 'add':
@@ -336,6 +394,7 @@ def main(argv=None):
                 fine = True
             else:
                 refused = shared(links, inbox, soulbeet, server.navidrome, server.say, store.save)
+                search(links, inbox, soulbeet, server.navidrome, store.save)
                 fine = sync(links, soulbeet, server.navidrome, server.say)
             store.save(links)
             if args.action == 'sync':

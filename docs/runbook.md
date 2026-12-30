@@ -424,9 +424,11 @@ has dealt with.
 panel. `GET /api/requests` says in JSON which lists are followed and what is still coming to each, the
 links waiting or refused, and each better copy being looked for with a `state`: `downloading`,
 `queued`, `none` (nobody shares it), `unsearched`, `wrong` (it was another song) or `unfiled`. It is as
-fresh as the timers' last pass, which `checked` tells. `POST /api/links` takes `{"url": ...}`, and
-`POST /api/better` takes `{"id": ..., "do": "forget"}` or `"search"`, where the song's `can` lists it.
-Both want `Content-Type: application/json` and an `Origin` that is the page's own address, and answer
+fresh as the timers' last pass, which `checked` tells. `POST /api/links` takes `{"url": ...}`,
+`POST /api/better` takes `{"id": ..., "do": "forget"}` or `"search"`, and `POST /api/followed` takes
+`{"url": ..., "do": "unfollow"}` for a list or `{"url": ..., "do": "search", "id": ...}` for a track of it
+that never arrived, each where its `can` lists it. An unfollowed list's playlist and music stay, and what
+Soulbeet was already downloading for it may still arrive. All want `Content-Type: application/json` and an `Origin` that is the page's own address, and answer
 204 when the order is taken, not when it is done. An install from before this needs
 `sudo scripts/bootstrap-host.sh` once for the orders to be done at once; without it they wait for the
 next pass, 10 minutes at most.

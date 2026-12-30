@@ -10,7 +10,7 @@ leaves it in the same inbox as <name>.set. Nothing of this server reads those: t
 program of your own (docs/runbook.md, "Music requests").
 
 /api/requests gives another app of yours the same as JSON, with the better copies being looked for,
-and /api/links and /api/better take its orders (docs/runbook.md, "Music requests from another app").
+and /api/links, /api/followed and /api/better take its orders (docs/runbook.md, "Music requests from another app").
 This page still only writes the inbox: scripts/music-sync.py and scripts/music-upgrade.py do the work.
 """
 import hashlib
@@ -173,25 +173,42 @@ def waiting(kind):
     return found
 
 
-def ordered():
-    """{song id: what was asked for it} of the orders nobody did yet."""
+def ordered(kind):
+    """{song id: what was asked for it} of the orders nobody did yet; of a list, {its url: "unfollow"} and
+    {(its url, song id): "search"}."""
     found = {}
-    for text, _ in waiting("better"):
+    for text, _ in waiting(kind):
         try:
             order = json.loads(text)
-            found[order["id"]] = order["do"]
+            target = order["id"] if kind == "better" else (order["url"], order["id"]) if order["do"] == "search" else order["url"]
+            found[target] = order["do"]
         except (ValueError, KeyError, TypeError):  # not one of this page's: the script drops it
             pass
     return found
 
 
+def missed_id(link, track):
+    """The same as in scripts/music-sync.py."""
+    return hashlib.sha256(f"{link['url']}|{track['artist']}|{track['title']}|{track.get('duration_s')}".encode()).hexdigest()[:12]
+
+
+def pending(orders, target):
+    return {"pending": orders[target]} if target in orders else {}
+
+
+def missing(link, orders):
+    """The link's tracks that never arrived. Until its playlist is made there is nowhere to put one."""
+    return [{"id": missed_id(link, track), "artist": track["artist"], "title": track["title"], "at": track["at"],
+             "can": ["search"] if link.get("playlist") else [], **pending(orders, (link["url"], missed_id(link, track)))}
+            for track in link.get("missed") or []]
+
+
 def requests():
     """What /api/requests answers."""
     # The inbox first: a script writes what it did before it takes the order away, so nothing is seen in neither.
-    orders, coming = ordered(), waiting("url")
+    orders, lists, coming = ordered("better"), ordered("followed"), waiting("url")
     links, last, better = read("links.json"), read("pass.json"), read("better.json")
-    songs = [{**song, "pending": orders[song["id"]]} if song["id"] in orders else song
-             for song in better["songs"]] if better else []
+    songs = [{**song, **pending(orders, song["id"])} for song in better["songs"]] if better else []
     return {
         "version": 1,
         "checked": {"followed": last and {"at": last["at"], "ok": last["ok"]},
@@ -200,7 +217,7 @@ def requests():
             "name": link["name"], "url": link["url"], "playlist": link.get("playlist"), "tracks": len(link.get("seen") or []),
             "coming": [{"artist": track["artist"], "title": track["title"], "since": int(track["since"])}
                        for track in link.get("waiting") or [] if "format" not in track],
-            "missing": link.get("missed") or []} for link in links],
+            "missing": missing(link, lists), "can": ["unfollow"], **pending(lists, link["url"])} for link in links],
         "inbox": {"waiting": [{"url": url, "at": at} for url, at in coming],
                   "refused": last["refused"] if last else []},
         "better": better and {"counts": {state: sum(song["state"] == state for song in songs) for state in STATES},
@@ -219,6 +236,23 @@ def order(path, body):
         if any(link == url for url, _ in waiting("url")) or any(link == other["url"] for other in read("links.json", [])):
             return 409, "followed"
         text, kind = link, "url"
+    elif path == "/api/followed":
+        url, act, id = body.get("url"), body.get("do"), body.get("id")
+        if not isinstance(url, str) or act not in ("unfollow", "search") or (act == "search" and not isinstance(id, str)):
+            return 400, "request"
+        orders = ordered("followed")
+        link = next((link for link in read("links.json", []) if link["url"] == url), None)
+        if not link:
+            return 404, "list"
+        if act == "search":
+            song = next((song for song in missing(link, orders) if song["id"] == id), None)
+            if not song:
+                return 404, "song"
+            if not song["can"] or "pending" in song:
+                return 409, "busy"
+        if url in orders:
+            return 409, "busy"
+        text, kind = json.dumps({"url": url, "do": act, **({"id": id} if act == "search" else {})}), "followed"
     else:
         id, act = body.get("id"), body.get("do")
         if not isinstance(id, str) or act not in ("forget", "search"):
@@ -226,7 +260,7 @@ def order(path, body):
         song = next((song for song in (read("better.json") or {"songs": []})["songs"] if song["id"] == id), None)
         if not song:
             return 404, "song"
-        if act not in song["can"] or "pending" in song or id in ordered():
+        if act not in song["can"] or "pending" in song or id in ordered("better"):
             return 409, "busy"
         text, kind = json.dumps({"id": id, "do": act}), "better"
     try:
@@ -323,7 +357,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.reply(404, b"not found", "text/plain")
 
     def do_POST(self):
-        if self.path in ("/api/links", "/api/better"):
+        if self.path in ("/api/links", "/api/followed", "/api/better"):
             return self.api(self.path)
         if self.path.split("?")[0] != "/share":
             return self.reply(404, b"not found", "text/plain")
