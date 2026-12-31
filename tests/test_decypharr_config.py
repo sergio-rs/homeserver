@@ -38,15 +38,15 @@ class ProxyTests(unittest.TestCase):
 
 
 class LinkExpiryTests(unittest.TestCase):
-    def test_torbox_hourly_links_go_back_to_three_days(self):
-        # A config that still has TorBox's old 1h; Real-Debrid's tuning is left alone.
+    def test_torbox_links_are_renewed_before_they_expire(self):
+        # TorBox opens a link for 3 hours; Decypharr's default keeps it 3 days. Real-Debrid's tuning is left alone.
         cfg = config([])
-        cfg["debrids"][0]["auto_expire_links_after"] = "1h"
+        cfg["debrids"][0]["auto_expire_links_after"] = "3d"
         cfg["debrids"].append({"provider": "realdebrid", "name": "Real-Debrid", "api_key": "rd",
                                "auto_expire_links_after": "2d"})
         env = {**ENV, "REAL_DEBRID_API_KEY": "rd"}
         self.assertTrue(setup["set_debrids"](cfg, env))
-        self.assertEqual([d["auto_expire_links_after"] for d in cfg["debrids"]], ["3d", "2d"])
+        self.assertEqual([d["auto_expire_links_after"] for d in cfg["debrids"]], ["1h", "2d"])
         self.assertFalse(setup["set_debrids"](copy.deepcopy(cfg), env))
 
 
