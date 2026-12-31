@@ -880,12 +880,13 @@ DEBRIDS = {"torbox": ("TorBox", "TORBOX_API_KEY"), "realdebrid": ("Real-Debrid",
 # WARP's DNS refusing every lookup stops TorBox too). Real-Debrid isn't behind Cloudflare and keeps
 # the direct way.
 DEBRID_PROXIES = {"torbox": "http://debrid-proxy:1080"}
-# How long Decypharr reuses a download link before asking the debrid for a new one. An earlier
-# version set TorBox's to 1h, against files that stopped opening until a restart; it changed nothing,
-# as the cause was Decypharr 2.7 keeping a 400 at link validation as permanent
-# (sirrobot01/decypharr#434), fixed in 2.7.2. So it's Decypharr's own 3 days: set, not dropped, so
-# arr-init undoes the 1h on a config that still has it (UI tuning is kept).
-LINK_EXPIRY = {"torbox": "3d"}
+# How long Decypharr reuses a download link before asking the debrid for a new one. TorBox opens a link
+# for 3 hours (its API docs for requestdl), and Decypharr's own default is 3 days. Measured: 150 of 150
+# links answer after an hour. After 3.3 hours 129 of those are refused with a 400, which Decypharr
+# replaces; of 75 links not opened before, 59 get a 400 and 16, all of one CDN host, a 404, which it takes
+# as final and remembers until a restart (sirrobot01/decypharr#542): that file stops opening. A new
+# link works for every one with a 404.
+LINK_EXPIRY = {"torbox": "1h"}
 
 
 # The *arrs that talk to Decypharr as if it were qBittorrent. Each logs in with its own address as
@@ -915,7 +916,7 @@ def set_arrs(cfg, env):
 
 def set_debrids(cfg, env):
     """Every provider with a key in .env, TorBox first (Decypharr tries them in order) and through
-    WARP (DEBRID_PROXIES) with its links renewed every 3 days (LINK_EXPIRY), cached only, the repair of
+    WARP (DEBRID_PROXIES) with its links renewed every hour (LINK_EXPIRY), cached only, the repair of
     files the debrid deleted, no queue cleanup, and the *arrs (set_arrs).
 
     Returns whether anything changed. Tuning made in the UI is kept.
