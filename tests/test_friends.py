@@ -194,6 +194,27 @@ class PageTests(unittest.TestCase):
         shown = self.open(show="1")[1]
         self.assertEqual(("abcd-efgh" in shown, "<details open>" in shown), (True, True))
 
+    def test_your_page_on_the_internet_needs_nothing_installed(self):
+        """Only what still needs Tailscale has its steps, and Kavita's details wait for whoever wants another app."""
+        self.invite()
+        def ready(services, kavita=SHARE, **fields):
+            put(self.data, "results", CODE, {"state": "ready", "box": page["seal"](CODE, {
+                "user": "ana", "services": services, "passwords": {s: "abcd-efgh" for s in services if s != "books" or kavita},
+                "until": {s: time.time() + 60 for s in services}, "invites": {"films": SHARE + "2", "books": kavita}, "front": {"door": "https://books.example.com"}})})
+            return self.open(**fields)[1]
+        opens = f'href="https://books.example.com/#{CODE}"'
+        alone = ready(["books"], kavita="")
+        self.assertIn(opens, alone)
+        for not_there in ("tailscale", "kavita", "<details", "<ol", "abcd-efgh", 'name="show"', 'href=""'):
+            self.assertNotIn(not_there, alone.lower())
+        other = ready(["books"])
+        self.assertEqual((opens in other, "<details>" in other, f'href="{SHARE}"' in other, "<ol" in other, "abcd-efgh" in other), (True, True, True, False, False))
+        self.assertIn("abcd-efgh", ready(["books"], show="1").split("<details open>")[1])
+        both = ready(["films", "books"])
+        self.assertLess(both.index(opens), both.index("<ol"), "the books come first")
+        steps = both.split("<ol")[1]
+        self.assertEqual((f'href="{SHARE}2"' in steps, f'href="{SHARE}"' in steps, both.count("tailscale.com/download")), (True, False, 1))
+
     def test_a_password_past_its_week_never_shows(self):
         """Even if the host hasn't run since to erase it."""
         self.invite()
@@ -415,6 +436,23 @@ class AccountsTests(unittest.TestCase):
         self.friends.apply()
         self.assertEqual(self.seen()[1], before, "nothing changed: nothing is written again")
         self.assertIsNone(self.answer("films")[2]["front"])
+
+    def test_a_page_on_the_internet_offers_the_books_without_kavitas_invite(self):
+        self.env.update(FRIENDS_INVITE_KAVITA="", FRIENDS_BOOKS_PAGE="library", FRIENDS_INVITE_BOOKS_PAGE=SHARE + "9", FRIENDS_BOOKS_DOOR="https://Books.example.com/")
+        given = self.answer("films", "books")[2]
+        self.assertEqual((given["front"], given["services"]), ({"door": "https://books.example.com"}, ["films", "books"]))
+        self.assertEqual((list(given["passwords"]), given["invites"]["books"]), (["films"], ""), "no way to Kavita: its password stays here")
+        self.assertEqual(json.loads((self.data / "results/setup.json").read_text()), {"missing": []})
+        self.env["FRIENDS_BOOKS_DOOR"] = ""                # taken back: the links already sent change by themselves
+        self.friends.apply()
+        self.assertEqual(self.seen()[2]["front"], {"machine": "library", "invite": SHARE + "9"})
+        self.assertEqual(json.loads((self.data / "results/setup.json").read_text()), {"missing": ["books"]})
+
+    def test_only_an_https_address_with_no_path_is_a_page_on_the_internet(self):
+        self.assertEqual(host["books_page"]({"FRIENDS_BOOKS_DOOR": "https://a-b.example.ts.net:8443"}), {"door": "https://a-b.example.ts.net:8443"})
+        for bad in ("", "books", "http://books.example.com", "https://books", "https://1.2.3.4", "https://me@books.example.com", "https://books.example.com/x", "https://books.example.com/#",
+                    "https://books.example.com?x", 'https://books.example.com"', "https://books.example.com\n.evil", "javascript:alert(1)"):
+            self.assertIsNone(host["books_page"]({"FRIENDS_BOOKS_DOOR": bad}), bad)
 
     def test_part_then_all_then_none(self):
         _, _, given = self.answer("films")

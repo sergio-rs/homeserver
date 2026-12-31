@@ -40,9 +40,18 @@ def share_link(value):
 
 
 def books_page(env):
-    """Your own page over the books, if you have one: its machine in the tailnet and that machine's invite."""
+    """Your own page over the books, if you have one: its address on the internet, where a friend needs no Tailscale,
+    or its machine in the tailnet and that machine's invite."""
+    door = re.fullmatch(r"(https://([a-z0-9-]+\.)+[a-z][a-z0-9-]*(:\d{1,5})?)/?", (env.get("FRIENDS_BOOKS_DOOR") or "").strip().lower())
+    if door:
+        return {"door": door[1]}
     machine, invite = (env.get("FRIENDS_BOOKS_PAGE") or "").strip().lower(), share_link(env.get("FRIENDS_INVITE_BOOKS_PAGE"))
     return {"machine": machine, "invite": invite} if re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", machine) and invite else None
+
+
+def offered(env):
+    """What a friend has a way into: a machine's invite, or for the books your page on the internet."""
+    return [s for s in SHARES if share_link(env.get(SHARES[s])) or s == "books" and "door" in (books_page(env) or {})]
 
 
 class Refused(RuntimeError):
@@ -236,7 +245,7 @@ class Friends:
         """One friend's trouble is told and never keeps the others waiting."""
         with open(self.data / "accounts/.lock", "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            missing = [s for s in SHARES if not share_link(self.env.get(SHARES[s]))]
+            missing = [s for s in SHARES if s not in offered(self.env)]
             for folder in ("people", "results"):
                 if (self.read(folder, "setup") or {}).get("missing") != missing:
                     self.write(folder, "setup", {"missing": missing})
@@ -301,10 +310,11 @@ class Friends:
         result = {"state": "ready" if done else account["state"]}
         front = account["front"] = books_page(self.env) if "books" in done else None
         if done:
+            invites = {s: share_link(self.env.get(SHARES[s])) for s in done}
             result["box"] = page["seal"](link["code"], {
                 "front": front,
-                "user": account["user"], "services": list(done), "invites": {s: share_link(self.env.get(SHARES[s])) for s in done},
-                "passwords": {s: d["password"] for s, d in done.items() if d["password"]}, "until": {s: d["until"] for s, d in done.items()}})
+                "user": account["user"], "services": list(done), "invites": invites,
+                "passwords": {s: d["password"] for s, d in done.items() if d["password"] and invites[s]}, "until": {s: d["until"] for s, d in done.items()}})
         self.write("results", account["id"], result)
         account["shown"] = list(done)
         self.save(account)
@@ -364,7 +374,7 @@ class Friends:
         if "requests" in wanted and "films" not in wanted:
             raise RuntimeError("requests need films and series")
         for service in new:
-            if not share_link(self.env.get(SHARES[service])):
+            if service not in offered(self.env):
                 raise RuntimeError(f"{SHARES[service]} has no Tailscale invite link")
         apps = {s: self.apps[s]() for s in new}
         if {"films", "requests"} & set(new) and self.env.get("SEERR_API_KEY"):

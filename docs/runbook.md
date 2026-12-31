@@ -455,7 +455,8 @@ link's code, which goes after the `#` of the address, where no proxy or log sees
 `FRIENDS_OWNER`, the account you sign in to Tailscale with. The record of who has what, with the passwords
 of their first week, is in `appdata/friends/accounts`: only the server and the backups read it.
 
-**What to offer.** The form shows only the services whose invite link you have set. Films, series and
+**What to offer.** The form shows only the services whose invite link you have set (books, also with
+`FRIENDS_BOOKS_DOOR`, below). Films, series and
 requests stream through your debrid account, and both providers forbid sharing it: Real-Debrid suspends
 accounts for it, and TorBox wants its written permission. Books and manga are read from your own disk.
 To offer films without the debrid, keep some in a library of their own on the disk and name it in
@@ -511,6 +512,14 @@ its machine's invite link. Friends with books then get both invites, and **Open*
 `https://<page>.<tailnet>/#<code>`, the code being their link's: the page can compare it with
 `appdata/friends/links` to know who they are. Kavita's address, user and password stay below, for other
 apps. The links you already sent change by themselves within a minute.
+
+**The same page with nothing to install.** If you have put that page on the internet yourself, set `FRIENDS_BOOKS_DOOR`
+to its address, `https://` and the name, with no path. The friend's link then starts with the books and an **Open** button to
+`<address>/#<code>`, with no Tailscale. Films, series and requests keep their Tailscale steps below, and with
+`FRIENDS_INVITE_KAVITA` set, Kavita's details stay under **To read in another app**. Without it books are offered all the
+same. This only changes where the link goes: it opens nothing, and this server has no such page of its own. The page
+must be one that knows each friend by their code and keeps Kavita and its key out of the internet's reach: never put
+Kavita's own address here. Empty, the default, books stay inside the tailnet.
 
 **Changing or removing.** On your page, under **Change what they have**, when you offer more than one thing. **Remove access** deletes the accounts this made,
 and only those. The machine stays in their Tailscale, with nothing they can open: to take it away too,
