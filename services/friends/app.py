@@ -53,7 +53,7 @@ EN = {
     "films": "Films and series", "requests": "Ask for new titles", "books": "Books and manga",
     "films_app": "Jellyfin", "requests_app": "Seerr", "books_app": "Kavita",
     "requests_hint": "Needs films and series: it's the same account",
-    "invite": "You have an invitation", "invite_text": "Open it to see what's inside.", "preview": "An island with a great tree full of lit windows, a small ship and books flying like gulls.",
+    "invite": "You have an invitation", "invite_text": "Open it to see what's inside.",
     "lead": "You're invited.",
     "user": "Choose a user name", "user_hint": "3 to 20 letters or numbers, no spaces or accents",
     "send": "Ask for access", "bad_user": "That user name can't be used: 3 to 20 letters or numbers, no spaces or accents.",
@@ -87,7 +87,7 @@ ES = {
     "films": "Películas y series", "requests": "Pedir títulos nuevos", "books": "Libros y manga",
     "films_app": "Jellyfin", "requests_app": "Seerr", "books_app": "Kavita",
     "requests_hint": "Necesita películas y series: es la misma cuenta",
-    "invite": "Tienes una invitación", "invite_text": "Ábrela para ver qué hay dentro.", "preview": "Una isla con un gran árbol lleno de ventanas encendidas, un barquito y libros que vuelan como gaviotas.",
+    "invite": "Tienes una invitación", "invite_text": "Ábrela para ver qué hay dentro.",
     "lead": "Te han invitado.",
     "user": "Elige tu nombre de usuario", "user_hint": "De 3 a 20 letras o números, sin espacios ni acentos",
     "send": "Pedir acceso", "bad_user": "Ese nombre de usuario no vale: de 3 a 20 letras o números, sin espacios ni acentos.",
@@ -142,11 +142,13 @@ class Words(threading.local):
 T = Words()
 ADDRESS = {"films": "jellyfin", "requests": "requests", "books": "kavita"}
 e = html.escape
-HERE = Path(__file__).parent
-SCENE = (HERE / "scene.svg").read_text()
-# The tab's icon, a phone's, and the picture a chat shows under the link. They are the same for everybody.
-PICTURES = {f"/{name}": (kind, (HERE / name).read_bytes()) for name, kind in
-            (("icon.svg", "image/svg+xml"), ("icon.png", "image/png"), ("preview.jpg", "image/jpeg"))}
+# How it looks: look/, and over it, file by file, a folder of your own if one is mounted at /look (docs/runbook.md, "Its look").
+LOOK = {p.name: p for folder in (Path(__file__).parent / "look", Path(os.environ.get("LOOK", "/look"))) for p in sorted(folder.glob("*"))}
+SCENE = LOOK["scene.svg"].read_text()
+PREVIEW = json.loads(LOOK["preview.json"].read_text())     # what the chat's picture shows, for whoever can't see it
+# The tab's icon, a phone's, the picture a chat shows under the link, and a font if there is one. They are the same for everybody.
+KINDS = {".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".woff2": "font/woff2"}
+PICTURES = {f"/{name}": (KINDS[p.suffix], p.read_bytes()) for name, p in LOOK.items() if p.suffix in KINDS and name != "scene.svg"}
 ICONS = {"films": "M4 5h16v14H4zM10 9l5 3-5 3z", "requests": "M12 5v14M5 12h14", "books": "M12 7Q8 4 3 5v13q5-1 9 2 4-3 9-2V5q-5-1-9 2zM12 7v13"}
 
 STYLE = """:root{color-scheme:dark;--bg:#0b1622;--fg:#f2ede2;--muted:#a3b3b8;--card:#132431;--field:#0d1a26;--ring:rgb(255 255 255/.11);--sun:#f7bd5b;--red:#ff8a75}
@@ -198,7 +200,8 @@ button:active,a.button:active{transform:scale(.97)}
 .enter>:not(.hero){animation:rise .28s cubic-bezier(.23,1,.32,1) backwards}.enter>:nth-child(3){animation-delay:.04s}.enter>:nth-child(n+4){animation-delay:.07s}
 .hero:not(.night) .lit{animation:lit 7s ease-in-out 1s infinite}.hero:not(.night) .lit.late{animation-delay:3.5s}
 .ship{animation:sail 6s ease-in-out infinite}.book{animation:sail 4s ease-in-out infinite}.book.late{animation-delay:-2.5s}
-@keyframes rise{from{opacity:0;transform:translateY(8px)}}@keyframes lit{50%{opacity:.72}}@keyframes sail{50%{transform:translateY(-4px)}}}"""
+@keyframes rise{from{opacity:0;transform:translateY(8px)}}@keyframes lit{50%{opacity:.72}}@keyframes sail{50%{transform:translateY(-4px)}}}""" + LOOK["look.css"].read_text()
+BAR = re.findall(r"--bg:\s*(#\w+)", STYLE)[-1]     # the browser's own bar goes on from the page
 SCRIPT = """function wire() {
 for (const b of document.querySelectorAll('[data-copy]')) { const label = b.textContent; let back; b.addEventListener('click', async () => {
   const text = b.dataset.copy || location.href;
@@ -335,10 +338,10 @@ def page(title, body, nonce):
     # What a chat shows under the link: that it's an invitation, and nothing about whose.
     preview = (f'<meta property="og:type" content="website"><meta property="og:title" content="{T["invite"]}"><meta property="og:description" content="{T["invite_text"]}">'
                f'<meta property="og:image" content="https://join.{TAILNET}/preview.jpg"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">'
-               f'<meta property="og:image:alt" content="{T["preview"]}"><meta name="twitter:card" content="summary_large_image">') if ROLE == "join" else ""
+               f'<meta property="og:image:alt" content="{e(PREVIEW["es" if T.words is ES else "en"])}"><meta name="twitter:card" content="summary_large_image">') if ROLE == "join" else ""
     return f"""<!doctype html><html lang="{'es' if T.words is ES else 'en'}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex">
-<meta name="color-scheme" content="dark"><meta name="theme-color" content="#0b1622"><link rel="icon" type="image/svg+xml" href="/icon.svg"><link rel="apple-touch-icon" href="/icon.png">{preview}<title>{e(title)}</title><style nonce="{nonce}">{STYLE}</style></head>
+<meta name="color-scheme" content="dark"><meta name="theme-color" content="{BAR}"><link rel="icon" type="image/svg+xml" href="/icon.svg"><link rel="apple-touch-icon" href="/icon.png">{preview}<title>{e(title)}</title><style nonce="{nonce}">{STYLE}</style></head>
 <body><main data-loading="{T['loading']}" data-error="{T['error']}">{body}</main><script nonce="{nonce}">{script}</script></body></html>""".encode()
 
 
@@ -563,7 +566,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(status)
         for name, value in (("Content-Type", "text/html; charset=utf-8"), ("Content-Length", str(len(data))), ("Cache-Control", "no-store"),
                             ("Referrer-Policy", "same-origin" if ROLE == "admin" else "no-referrer"), ("X-Content-Type-Options", "nosniff"), ("X-Robots-Tag", "noindex"),
-                            ("Content-Security-Policy", f"default-src 'none'; style-src 'nonce-{nonce}'; script-src 'nonce-{nonce}'; connect-src 'self'; img-src 'self'; "
+                            ("Content-Security-Policy", f"default-src 'none'; style-src 'nonce-{nonce}'; script-src 'nonce-{nonce}'; connect-src 'self'; img-src 'self'; font-src 'self'; "
                                                         "form-action 'self'; base-uri 'none'; frame-ancestors 'none'"), *headers):
             self.send_header(name, value)
         self.end_headers()
