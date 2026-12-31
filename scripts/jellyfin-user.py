@@ -36,9 +36,10 @@ def load_env():
 
 
 def container_ip(name):
-    return subprocess.run(
-        ["docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", name],
-        capture_output=True, text=True, check=True).stdout.strip()
+    found = subprocess.run(["docker", "inspect", "-f", "{{json .NetworkSettings.Networks}}", name],
+                           capture_output=True, text=True, check=True)
+    networks = json.loads(found.stdout)            # an app can be on a network of its own too
+    return next((n["IPAddress"] for n in (networks.get("proxy", {}), *networks.values()) if n.get("IPAddress")), "")
 
 
 def password():
