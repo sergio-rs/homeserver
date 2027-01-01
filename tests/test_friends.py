@@ -200,7 +200,7 @@ class PageTests(unittest.TestCase):
         def ready(services, kavita=SHARE, **fields):
             put(self.data, "results", CODE, {"state": "ready", "box": page["seal"](CODE, {
                 "user": "ana", "services": services, "passwords": {s: "abcd-efgh" for s in services if s != "books" or kavita},
-                "until": {s: time.time() + 60 for s in services}, "invites": {"films": SHARE + "2", "books": kavita}, "front": {"door": "https://books.example.com"}})})
+                "until": {s: time.time() + 60 for s in services}, "invites": {"films": SHARE + "2", "books": kavita}, "front": {"machine": "library", "invite": SHARE + "9"}, "door": "https://books.example.com"})})
             return self.open(**fields)[1]
         opens = f'href="https://books.example.com/#{CODE}"'
         alone = ready(["books"], kavita="")
@@ -461,19 +461,55 @@ class AccountsTests(unittest.TestCase):
     def test_a_page_on_the_internet_offers_the_books_without_kavitas_invite(self):
         self.env.update(FRIENDS_INVITE_KAVITA="", FRIENDS_BOOKS_PAGE="library", FRIENDS_INVITE_BOOKS_PAGE=SHARE + "9", FRIENDS_BOOKS_DOOR="https://Books.example.com/")
         given = self.answer("films", "books")[2]
-        self.assertEqual((given["front"], given["services"]), ({"door": "https://books.example.com"}, ["films", "books"]))
+        self.assertEqual((given["door"], given["front"], given["services"]), ("https://books.example.com", {"machine": "library", "invite": SHARE + "9"}, ["films", "books"]))
         self.assertEqual((list(given["passwords"]), given["invites"]["books"]), (["films"], ""), "no way to Kavita: its password stays here")
         self.assertEqual(json.loads((self.data / "results/setup.json").read_text()), {"missing": []})
         self.env["FRIENDS_BOOKS_DOOR"] = ""                # taken back: the links already sent change by themselves
         self.friends.apply()
-        self.assertEqual(self.seen()[2]["front"], {"machine": "library", "invite": SHARE + "9"})
+        self.assertEqual(self.seen()[2]["services"], ["films"], "no way to the books is left, so the link doesn't speak of them")
         self.assertEqual(json.loads((self.data / "results/setup.json").read_text()), {"missing": ["books"]})
 
+    def test_kavitas_password_comes_and_goes_with_its_invite(self):
+        self.env.update(FRIENDS_BOOKS_DOOR="https://books.example.com")
+        given = self.answer("films", "books")[2]
+        self.assertEqual(set(given["passwords"]), {"films", "books"})
+        self.env["FRIENDS_INVITE_KAVITA"] = ""
+        self.friends.apply()
+        self.assertEqual((set(self.seen()[2]["passwords"]), self.seen()[2]["invites"]["books"]), ({"films"}, ""))
+        before = self.seen()[1]
+        self.friends.apply()
+        self.assertEqual(self.seen()[1], before, "nothing changed: nothing is written again")
+        self.env["FRIENDS_INVITE_KAVITA"] = SHARE
+        self.friends.apply()
+        self.assertEqual(self.seen()[2]["passwords"], given["passwords"])
+
+    def test_a_password_they_arent_shown_isnt_the_one_for_films(self):
+        self.env.update(FRIENDS_BOOKS_DOOR="https://books.example.com", FRIENDS_INVITE_KAVITA="")
+        self.answer("films", "books")
+        made = got(self.data, "accounts", CODE)["services"]
+        self.assertNotEqual(made["films"]["password"], made["books"]["password"])
+
+    def test_with_the_page_taken_off_the_internet_a_link_with_books_alone_waits(self):
+        self.env.update(FRIENDS_BOOKS_DOOR="https://books.example.com", FRIENDS_INVITE_KAVITA="")
+        self.assertEqual(self.answer("books")[1]["state"], "ready")
+        self.env["FRIENDS_BOOKS_DOOR"] = ""
+        for _ in range(2):
+            self.friends.apply()
+            self.assertEqual(self.seen()[1], {"state": "working"})
+        self.env["FRIENDS_BOOKS_DOOR"] = "https://new.example.com"
+        self.friends.apply()
+        self.assertEqual(self.seen()[2]["door"], "https://new.example.com")
+
+    def test_without_that_page_an_invite_taken_away_changes_no_link(self):
+        password = self.answer("films")[2]["passwords"]["films"]
+        self.env["FRIENDS_INVITE_JELLYFIN"] = ""
+        self.assertEqual(self.answer("films", "books")[2]["passwords"]["films"], password)
+
     def test_only_an_https_address_with_no_path_is_a_page_on_the_internet(self):
-        self.assertEqual(host["books_page"]({"FRIENDS_BOOKS_DOOR": "https://a-b.example.ts.net:8443"}), {"door": "https://a-b.example.ts.net:8443"})
+        self.assertEqual(host["books_door"]({"FRIENDS_BOOKS_DOOR": "https://a-b.example.ts.net:8443"}), "https://a-b.example.ts.net:8443")
         for bad in ("", "books", "http://books.example.com", "https://books", "https://1.2.3.4", "https://me@books.example.com", "https://books.example.com/x", "https://books.example.com/#",
-                    "https://books.example.com?x", 'https://books.example.com"', "https://books.example.com\n.evil", "javascript:alert(1)"):
-            self.assertIsNone(host["books_page"]({"FRIENDS_BOOKS_DOOR": bad}), bad)
+                    "https://books.example.com?x", 'https://books.example.com"', "https://books.example.com\n.evil", "https://books.example.com:84443", "javascript:alert(1)"):
+            self.assertEqual(host["books_door"]({"FRIENDS_BOOKS_DOOR": bad}), "", bad)
 
     def test_part_then_all_then_none(self):
         _, _, given = self.answer("films")

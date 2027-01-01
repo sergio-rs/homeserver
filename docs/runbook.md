@@ -533,7 +533,8 @@ to its address, `https://` and the name, with no path. The friend's link then st
 `FRIENDS_INVITE_KAVITA` set, Kavita's details stay under **To read in another app**. Without it books are offered all the
 same. This only changes where the link goes: it opens nothing, and this server has no such page of its own. The page
 must be one that knows each friend by their code and keeps Kavita and its key out of the internet's reach: never put
-Kavita's own address here. Empty, the default, books stay inside the tailnet.
+Kavita's own address here. Empty, the default, books stay inside the tailnet. If you empty it later, the
+links already sent change within a minute: back to Tailscale's steps, or with no invite for the books either, they wait.
 
 **Changing or removing.** On your page, under **Change what they have**, when you offer more than one thing. **Remove access** deletes the accounts this made,
 and only those. The machine stays in their Tailscale, with nothing they can open: to take it away too,

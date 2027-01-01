@@ -81,7 +81,7 @@ EN = {
     "doing": "Being done, about a minute", "failed": "Didn't work", "retry": "Try again", "as": "user",
     "loading": "Opening your invite…", "script": "This page needs JavaScript.", "error": "Something went wrong. Try again.",
     "not_you": "This page isn't yours", "not_you_text": "You're here as {}. If this server is yours, save that name on it with ./homeserver env set FRIENDS_OWNER - and run ./homeserver up.", "nobody": "nobody Tailscale knows",
-    "setup": "Before the first friend", "setup_text": "A service is offered once it has its Tailscale invite link (docs/runbook.md, “Friends”). None of these has one:",
+    "setup": "Before the first friend", "setup_text": "A service is offered once it has its Tailscale invite link, or for the books your own page on the internet (docs/runbook.md, “Friends”). None of these has one:",
 }
 ES = {
     "films": "Películas y series", "requests": "Pedir títulos nuevos", "books": "Libros y manga",
@@ -115,7 +115,7 @@ ES = {
     "doing": "En marcha, tarda un minuto", "failed": "No ha funcionado", "retry": "Reintentar", "as": "usuario",
     "loading": "Abriendo tu invitación…", "script": "Esta página necesita JavaScript.", "error": "Algo ha fallado. Prueba otra vez.",
     "not_you": "Esta página no es tuya", "not_you_text": "Has entrado como {}. Si este servidor es tuyo, guarda ese nombre en él con ./homeserver env set FRIENDS_OWNER - y ejecuta ./homeserver up.", "nobody": "alguien que Tailscale no conoce",
-    "setup": "Antes del primer amigo", "setup_text": "Un servicio se ofrece cuando tiene su enlace de invitación de Tailscale (docs/runbook.md, «Friends»). Ninguno de estos lo tiene:",
+    "setup": "Antes del primer amigo", "setup_text": "Un servicio se ofrece cuando tiene su enlace de invitación de Tailscale o, en los libros, tu propia página en internet (docs/runbook.md, «Friends»). Ninguno de estos lo tiene:",
 }
 
 
@@ -396,8 +396,8 @@ def steps(result, shown, code):
     """front: your own page over the books (FRIENDS_BOOKS_PAGE). It is what they open, with their code after
     the #, so it can know them without asking you again, and Kavita's address and password go below. With a door
     (FRIENDS_BOOKS_DOOR) it is on the internet: it goes first, and Tailscale's steps are for the rest."""
-    services, front = result["services"], result.get("front") or {}
-    door = front.get("door")
+    services, front = result["services"], result.get("front")
+    door = result.get("door")
     inside = [s for s in services if s != "books" or not door]
     many = "_all" if len(inside) > 1 or front and not door else ""
     accept = "".join(f'<a class="button plain" href="{e(result["invites"][s])}" rel="noreferrer">{T["accept"]}{": " + T[s + "_app"] if many else ""}</a>'
