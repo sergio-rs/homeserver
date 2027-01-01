@@ -811,13 +811,13 @@ class HostStepTests(unittest.TestCase):
         self.assertEqual(sorted(units), ["homeserver-panel-feed.socket", "homeserver-panel-feed@.service", "homeserver-panel.service"])
         service = units["homeserver-panel.service"]
         for line in ("DynamicUser=yes", "TTYPath=/dev/tty1", "Conflicts=getty@tty1.service", "ProtectHome=tmpfs", "NoNewPrivileges=yes",
-                     f"ExecStart=/usr/bin/python3 {repo}/homeserver panel --feed /run/homeserver-panel/feed.sock --blank 5",
-                     f"BindReadOnlyPaths={repo}/homeserver {repo}/cli {repo}/compose.yaml {repo}/stacks",
+                     f'ExecStart=/usr/bin/python3 "{repo}/homeserver" panel --feed /run/homeserver-panel/feed.sock --blank 5',
+                     f'BindReadOnlyPaths="{repo}/homeserver" "{repo}/cli" "{repo}/compose.yaml" "{repo}/stacks"',
                      "ExecStartPre=-+/usr/bin/setfont -C /dev/tty1 Lat15-TerminusBold32x16"):
             self.assertIn(line + "\n", service)
         self.assertNotRegex(service, r"(?m)^User=|\.env|docker")
         feed = units["homeserver-panel-feed@.service"]
-        self.assertIn(f"User=ana\nWorkingDirectory={repo}\nExecStart={repo}/homeserver --json panel --offline\n", feed)
+        self.assertIn(f'User=ana\nWorkingDirectory={repo}\nExecStart="{repo}/homeserver" --json panel --offline\n', feed)
         self.assertIn("ListenStream=/run/homeserver-panel/feed.sock\n", units["homeserver-panel-feed.socket"])
         self.assertEqual(calls, ["daemon-reload", "enable --now homeserver-panel-feed.socket", "enable homeserver-panel.service",
                                  "restart homeserver-panel.service"])

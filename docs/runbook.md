@@ -2026,9 +2026,9 @@ The restore prints "Verifying checksums", "Restoring database", "Restoring file 
   The new database is made with the password in it, so restore the folder before you start
   PostgreSQL.
 - A bundle by hand, before an update: `docker exec sure-backup bin/sure-backup create`.
-- `sure-backup` turns unhealthy when its newest bundle is over 26 hours old, and the phone is told.
-  `docker compose logs sure-backup` says why, and the line above makes one now. A new container, or a
-  server that just started, has 26 hours to make its first.
+- `sure-backup` turns unhealthy at 04:00 UTC when that night's bundle (02:00 UTC) isn't there, and the
+  phone is told. `docker compose logs sure-backup` says why, and the line above makes one now. A new
+  container, or a server that just started, has until the next night.
 
 ### To-do lists (Vikunja)
 
