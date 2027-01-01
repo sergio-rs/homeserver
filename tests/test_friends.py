@@ -484,7 +484,7 @@ class AccountsTests(unittest.TestCase):
         self.assertEqual(self.seen()[2]["passwords"], given["passwords"])
 
     def test_a_password_they_arent_shown_isnt_the_one_for_films(self):
-        self.env.update(FRIENDS_BOOKS_DOOR="https://books.example.com", FRIENDS_INVITE_KAVITA="")
+        self.env.update(FRIENDS_BOOKS_DOOR="https://books.example.com")
         self.answer("films", "books")
         made = got(self.data, "accounts", CODE)["services"]
         self.assertNotEqual(made["films"]["password"], made["books"]["password"])
@@ -496,6 +496,9 @@ class AccountsTests(unittest.TestCase):
         for _ in range(2):
             self.friends.apply()
             self.assertEqual(self.seen()[1], {"state": "working"})
+        self.env["FRIENDS_INVITE_KAVITA"] = SHARE          # a way again, by Tailscale
+        self.friends.apply()
+        self.assertEqual((self.seen()[2]["services"], self.seen()[2]["invites"]["books"]), (["books"], SHARE))
         self.env["FRIENDS_BOOKS_DOOR"] = "https://new.example.com"
         self.friends.apply()
         self.assertEqual(self.seen()[2]["door"], "https://new.example.com")

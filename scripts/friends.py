@@ -294,7 +294,7 @@ class Friends:
                     break
             self.settle(account, [s for s in SHARES if s in page["trusted"](taken)["services"]])
             answered = True
-        moved = account["services"].get("books", {}).get("done") and account.get("front") != books_way(self.env)
+        moved = account["services"].get("books", {}).get("done") and (account.get("front") != books_way(self.env) or account.get("shut") and "books" in offered(self.env))
         if answered or moved or any(s["done"] and not s["until"] or s["password"] and 0 < s["until"] <= self.now() for s in account["services"].values()):
             self.publish(link, account)
         if answered:
@@ -403,7 +403,7 @@ class Friends:
             person = self.person(account)
             if service == "requests" and apps[service].taken(person):
                 raise RuntimeError(f"{account['user']} already has an account in Seerr that this didn't make: delete it there first")
-            if service == "books" and not share_link(self.env.get(SHARES["books"])):      # a password they aren't shown isn't the one for films
+            if service == "books" and books_door(self.env):      # one they may never be shown, so it isn't the one for films
                 password = viewer["password"]()
             made = services[service] = {"done": False, "until": 0, "password": None if service == "requests" else password}
             if service == "requests":
