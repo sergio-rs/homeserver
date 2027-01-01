@@ -51,6 +51,16 @@ class PhotosConfigTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 function('stopped')
 
+    def test_a_friends_kavita_and_the_mangas_are_found_on_two_networks(self):
+        """Joined together, both addresses are no address: no friend got or lost their books (31 Dec 2026)."""
+        both = {'internal': {'IPAddress': '172.20.0.2'}, 'proxy': {'IPAddress': '172.18.0.2'}}
+        for script in ('jellyfin-user', 'manga-init'):
+            module = runpy.run_path(str(ROOT / f'scripts/{script}.py'))
+            for networks, expected in ((both, '172.18.0.2'), ({'own': {'IPAddress': '172.20.0.3'}}, '172.20.0.3'), ({'proxy': {'IPAddress': ''}}, '')):
+                with self.subTest(script=script, networks=networks), patch.object(
+                        module['subprocess'], 'run', return_value=SimpleNamespace(returncode=0, stdout=json.dumps(networks))):
+                    self.assertEqual(module['container_ip']('kavita'), expected)
+
     def test_setup_turns_on_recognition_and_quick_sync_on_the_intel_node(self):
         def config():
             return {'server': {'externalDomain': '', 'publicUsers': True},

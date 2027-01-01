@@ -52,10 +52,10 @@ def wanted(env):
 
 def container_ip(name):
     """The container's address, or "" when it doesn't exist or isn't running."""
-    found = subprocess.run(
-        ["docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", name],
-        capture_output=True, text=True)
-    return found.stdout.strip() if found.returncode == 0 else ""
+    found = subprocess.run(["docker", "inspect", "-f", "{{json .NetworkSettings.Networks}}", name],
+                           capture_output=True, text=True)
+    networks = json.loads(found.stdout) if found.returncode == 0 else {}    # an app can be on a network of its own too
+    return next((n["IPAddress"] for n in (networks.get("proxy", {}), *networks.values()) if n.get("IPAddress")), "")
 
 
 def request(method, url, body=None, headers=None):

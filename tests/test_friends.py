@@ -271,6 +271,27 @@ class PageTests(unittest.TestCase):
         self.assertNotIn("Ohara", body)
         self.assertEqual(self.ask("/preview.png")[0], 404)
 
+    def test_a_folder_of_your_own_goes_over_its_look_file_by_file(self):
+        own = Path(tempfile.mkdtemp())
+        for name, text in {"look.css": ":root{--bg:#123456}@font-face{font-family:Own;src:url(own.woff2)}", "own.woff2": "wOF2", "scene.svg": '<svg class="scene own"></svg>',
+                           "preview.json": '{"en": "A \\"tree\\"", "es": "Un árbol"}', "notes.txt": "mine"}.items():
+            (own / name).write_text(text)
+        def served(look):
+            with unittest.mock.patch.dict(os.environ, {"LOOK": str(look)}):
+                other = runpy.run_path(str(ROOT / "services/friends/app.py"))
+            other["join"].__globals__.update(DATA=self.data, TAILNET="example.ts.net")
+            with unittest.mock.patch.dict(G, {name: other[name] for name in ("PICTURES", "PREVIEW", "SCENE", "STYLE", "BAR")}):
+                return self.ask()[1], self.ask("/own.woff2"), [self.ask(f"/{name}")[0] for name in ("icon.svg", "notes.txt", "look.css", "preview.json", "scene.svg")], other["PICTURES"]["/icon.png"]
+        body, font, others, icon = served(own)
+        for part in ('name="theme-color" content="#123456"', 'class="scene own"', "url(own.woff2)", 'og:image:alt" content="A &quot;tree&quot;"'):
+            self.assertIn(part, body)
+        self.assertEqual((font[0], font[2]["Content-Type"], font[1]), (200, "font/woff2", "wOF2"))
+        self.assertEqual((others, icon), ([200, 404, 404, 404, 404], page["PICTURES"]["/icon.png"]), "what it doesn't have is the default's, and nothing else is served")
+        self.assertIn("font-src 'self'", self.ask()[2]["Content-Security-Policy"])
+        body, font, *_ = served(own / "none")
+        self.assertIn('name="theme-color" content="#0b1622"', body)
+        self.assertEqual(font[0], 404)
+
     def test_each_page_speaks_the_browsers_language(self):
         self.invite()
         en, es = page["EN"], page["ES"]

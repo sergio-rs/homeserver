@@ -76,11 +76,15 @@ class SystemdFilesTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.units = Path(folder.name)
+        self.units = Path(folder.name) / "units"
+        repo = Path(folder.name) / "home server"  # a checkout in a folder with a space in its name
+        repo.mkdir()
+        self.units.mkdir()
+        (repo / "scripts").symlink_to(ROOT / "scripts")
         step = STEP.replace("/etc/systemd/system", str(self.units))
         for _ in range(2):  # bootstrap can run again
             subprocess.run(["bash", "-euo", "pipefail", "-c", "systemctl() { :; }\n" + step], check=True,
-                           env={**os.environ, "repo": str(ROOT), "owner": getpass.getuser()})
+                           env={**os.environ, "repo": str(repo), "owner": getpass.getuser()})
 
     def test_every_homeserver_service_starts_it_and_it_never_starts_itself(self):
         handler, = self.units.glob("*.service")
@@ -96,9 +100,15 @@ class SystemdFilesTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("systemd-analyze"), "needs systemd")
     def test_systemd_takes_the_files(self):
         (self.units / UNIT).write_text("[Service]\nType=oneshot\nExecStart=/bin/true\n")
-        r = subprocess.run(["systemd-analyze", "verify", "--man=no", str(self.units / UNIT)], capture_output=True, text=True,
+        handler = f"failed-homeserver@{UNIT}.service"
+        shutil.copy(self.units / "failed-homeserver@.service", self.units / handler)
+        r = subprocess.run(["systemd-analyze", "verify", "--man=no", str(self.units / UNIT), str(self.units / handler)], capture_output=True, text=True,
                            env={**os.environ, "SYSTEMD_UNIT_PATH": f"{self.units}:"})
         self.assertEqual([line for line in r.stderr.splitlines() if "homeserver" in line], [])
+
+    def test_no_unit_breaks_in_a_folder_with_a_space(self):
+        bootstrap = (ROOT / "scripts/bootstrap-host.sh").read_text()
+        self.assertEqual(re.findall(r"^(?:Exec\w+|BindReadOnlyPaths)=.*(?<!\")\$repo.*$", bootstrap, re.M), [])
 
 
 if __name__ == "__main__":

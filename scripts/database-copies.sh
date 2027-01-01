@@ -11,9 +11,11 @@
 #
 # A copy that no longer matches its database is <name>.old until there is a new one, so one without
 # that ending is always today's: scripts/database-restore.sh never puts an old one over a newer file.
+# A copy that can't be checked here keeps its .old, the copy before it.
 #
 # It never fails the backup. What couldn't be copied goes to databases/failed.txt, one line each, and
-# scripts/backup-watch.py tells the phone.
+# scripts/backup-watch.py tells the phone. It is about the last run alone: when that one worked, the
+# newest copy is good, whatever the run before it said.
 set -u
 umask 077
 sources=${SOURCES:-/sources/appdata}
@@ -85,15 +87,21 @@ copy() {
     return
   fi
   said=$(timeout "$time_limit" sqlite3 -batch 'file:.copy.tmp?immutable=1' 'PRAGMA integrity_check(1)' 2>&1)
+  checked=yes
   case $said in
     ok) ;;
-    # An app's own sorting or search code, which only the app has: that part can't be checked here.
-    *"no such collation"* | *"no such module"* | *"no such function"* | *"unknown tokenizer"*) ;;
+    # An app's own sorting or search code, which only the app has: that part can't be checked here, and a
+    # damaged one would pass. So the copy before it stays.
+    *"no such collation"* | *"no such module"* | *"no such function"* | *"unknown tokenizer"*) checked=no ;;
     *) failed "$2" "damaged: $(printf '%s' "${said:-the check took too long}" | tr '\n' ' ' | cut -c 1-120)"
        return ;;
   esac
   touch -r .copy.tmp.date .copy.tmp
-  if mkdir -p "$(dirname "$2")" && mv .copy.tmp "$2"; then rm -f "$2.old"; else failed "$2" "its copy couldn't be saved"; fi
+  if ! mkdir -p "$(dirname "$2")" || ! mv .copy.tmp "$2"; then
+    failed "$2" "its copy couldn't be saved"
+  elif [ "$checked" = yes ]; then
+    rm -f "$2.old"
+  fi
 }
 
 # Vaultwarden, Immich and Sure make their own dumps.

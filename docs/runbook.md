@@ -494,6 +494,20 @@ it, such as what's inside. Only someone with an invite link sees them. Each page
 browser asks for first, and in English if it asks for neither. A chat's preview of the link says no language, so it's in
 `MEDIA_LANGUAGE`. Your line stays as you wrote it.
 
+**Its look.** The drawing, the icons, the picture a chat shows and what it says (`preview.json`, in both languages) are in
+`services/friends/look`. To have your own, put the files you change in a folder, with the same names, and mount it in both
+containers from your `compose.override.yaml`; the rest stay as they are. `look.css` goes after the page's own styles, and the
+browser's bar takes its `--bg`, written as `#rrggbb`. A `.woff2` or a picture beside it is served at `/<its name>`: the page
+loads nothing from anywhere else. After a change, `docker restart friends-join friends-admin`.
+
+```yaml
+services:
+  friends-join:
+    volumes: [./my-look:/look:ro]
+  friends-admin:
+    volumes: [./my-look:/look:ro]
+```
+
 **Inviting someone.** On your page, write who it's for and send the link. It is for one person and works
 for 14 days until it's filled in. Afterwards it is where they find their steps, so whoever has it can see
 them: send it in private. The passwords go from it after a week.
@@ -2021,9 +2035,9 @@ The restore prints "Verifying checksums", "Restoring database", "Restoring file 
   The new database is made with the password in it, so restore the folder before you start
   PostgreSQL.
 - A bundle by hand, before an update: `docker exec sure-backup bin/sure-backup create`.
-- `sure-backup` turns unhealthy when its newest bundle is over 26 hours old, and the phone is told.
-  `docker compose logs sure-backup` says why, and the line above makes one now. A new container, or a
-  server that just started, has 26 hours to make its first.
+- `sure-backup` turns unhealthy at 04:00 UTC when that night's bundle (02:00 UTC) isn't there, and the
+  phone is told. `docker compose logs sure-backup` says why, and the line above makes one now. A new
+  container, or a server that just started, has until the next night.
 
 ### To-do lists (Vikunja)
 
