@@ -68,7 +68,7 @@ EN = {
     "step2": "Accept the invitation", "step2_text": "If Tailscale asks you some questions first, answer them and press Accept again.",
     "step2_all": "Accept the invitations", "step2_text_all": "Accept each one. If Tailscale asks you some questions first, answer them and press Accept again.",
     "step3": "Come in", "step3_text": "With Tailscale on.",
-    "other_app": "To read in another app", "accept": "Accept", "open": "Open", "your_user": "User", "password": "Password", "same": "the same as for films and series",
+    "other_app": "To read in another app", "no_install": "Nothing to install.", "needs_tailscale": "It needs Tailscale: install it, accept the invitation and leave it on.", "accept": "Accept", "open": "Open", "your_user": "User", "password": "Password", "same": "the same as for films and series",
     "get": "Get Tailscale", "copy_password": "Copy the password", "show": "Show my password", "show_text": "It disappears from here after a week.",
     "expired": "Not shown any more. Ask the person who invited you for a new one.",
     "a_films": "On a phone or TV, use the Jellyfin app with this address.",
@@ -81,7 +81,7 @@ EN = {
     "doing": "Being done, about a minute", "failed": "Didn't work", "retry": "Try again", "as": "user",
     "loading": "Opening your invite…", "script": "This page needs JavaScript.", "error": "Something went wrong. Try again.",
     "not_you": "This page isn't yours", "not_you_text": "You're here as {}. If this server is yours, save that name on it with ./homeserver env set FRIENDS_OWNER - and run ./homeserver up.", "nobody": "nobody Tailscale knows",
-    "setup": "Before the first friend", "setup_text": "A service is offered once it has its Tailscale invite link (docs/runbook.md, “Friends”). None of these has one:",
+    "setup": "Before the first friend", "setup_text": "A service is offered once it has its Tailscale invite link, or for the books your own page on the internet (docs/runbook.md, “Friends”). None of these has one:",
 }
 ES = {
     "films": "Películas y series", "requests": "Pedir títulos nuevos", "books": "Libros y manga",
@@ -102,7 +102,7 @@ ES = {
     "step2": "Acepta la invitación", "step2_text": "Si Tailscale te hace antes unas preguntas, respóndelas y vuelve a pulsar Aceptar.",
     "step2_all": "Acepta las invitaciones", "step2_text_all": "Acepta cada una. Si Tailscale te hace antes unas preguntas, respóndelas y vuelve a pulsar Aceptar.",
     "step3": "Entra", "step3_text": "Con Tailscale activado.",
-    "other_app": "Para leer en otra aplicación", "accept": "Aceptar", "open": "Abrir", "your_user": "Usuario", "password": "Contraseña", "same": "la misma que en películas y series",
+    "other_app": "Para leer en otra aplicación", "no_install": "Sin instalar nada.", "needs_tailscale": "Hace falta Tailscale: instálalo, acepta la invitación y déjalo activado.", "accept": "Aceptar", "open": "Abrir", "your_user": "Usuario", "password": "Contraseña", "same": "la misma que en películas y series",
     "get": "Descargar Tailscale", "copy_password": "Copiar la contraseña", "show": "Ver mi contraseña", "show_text": "Desaparece de aquí en una semana.",
     "expired": "Ya no se muestra. Pide una nueva a quien te invitó.",
     "a_films": "En el móvil o la tele, usa la app de Jellyfin con esta dirección.",
@@ -115,7 +115,7 @@ ES = {
     "doing": "En marcha, tarda un minuto", "failed": "No ha funcionado", "retry": "Reintentar", "as": "usuario",
     "loading": "Abriendo tu invitación…", "script": "Esta página necesita JavaScript.", "error": "Algo ha fallado. Prueba otra vez.",
     "not_you": "Esta página no es tuya", "not_you_text": "Has entrado como {}. Si este servidor es tuyo, guarda ese nombre en él con ./homeserver env set FRIENDS_OWNER - y ejecuta ./homeserver up.", "nobody": "alguien que Tailscale no conoce",
-    "setup": "Antes del primer amigo", "setup_text": "Un servicio se ofrece cuando tiene su enlace de invitación de Tailscale (docs/runbook.md, «Friends»). Ninguno de estos lo tiene:",
+    "setup": "Antes del primer amigo", "setup_text": "Un servicio se ofrece cuando tiene su enlace de invitación de Tailscale o, en los libros, tu propia página en internet (docs/runbook.md, «Friends»). Ninguno de estos lo tiene:",
 }
 
 
@@ -189,7 +189,7 @@ main:has(.hero){padding-top:0}.hero{position:relative;height:clamp(13rem,38svh,2
 .chips{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}.chips span{display:inline-flex;gap:.375rem;align-items:center;padding:.25rem .75rem .25rem .5rem;border-radius:2rem;background:rgb(255 255 255/.07);font-size:.875rem}
 .chips svg{width:1.125rem;height:1.125rem;fill:none;stroke:var(--sun);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 section{display:flex;flex-direction:column;gap:.75rem;margin-top:.5rem}section h2{margin:0}
-details form,details .muted{margin-bottom:.75rem}summary{min-height:1.75rem}
+details form,details .muted,details dl,details a.button{margin-bottom:.75rem}details a.button{width:100%}summary{min-height:1.75rem}
 @media (min-width:40rem){.hero:not(.low){height:min(44svh,34rem)}}
 @media (min-width:60rem),(min-width:35rem) and (orientation:landscape){
 main:has(.hero){max-width:none;margin:0;--side:clamp(1.25rem,4.5vw,4rem);padding:3rem var(--side) 3rem calc(50vw + var(--side));min-height:100svh;justify-content:center}main:has(.hero)>*{width:100%;max-width:28rem}
@@ -346,7 +346,7 @@ def page(title, body, nonce):
 
 
 def missing():
-    """The services with no Tailscale invite link: they aren't offered."""
+    """The services with no way in, a Tailscale invite link or your page on the internet: they aren't offered."""
     return (trusted(DATA / ("people" if ROLE == "admin" else "results") / "setup.json") or {}).get("missing", [])
 
 
@@ -394,34 +394,48 @@ title="{T['user_hint']}" autocomplete="off" autocapitalize="none" spellcheck="fa
 
 def steps(result, shown, code):
     """front: your own page over the books (FRIENDS_BOOKS_PAGE). It is what they open, with their code after
-    the #, so it can know them without asking you again, and Kavita's address and password go below."""
+    the #, so it can know them without asking you again, and Kavita's address and password go below. With a door
+    (FRIENDS_BOOKS_DOOR) it is on the internet: it goes first, and Tailscale's steps are for the rest."""
     services, front = result["services"], result.get("front")
-    many = "_all" if len(services) > 1 or front else ""
+    door = result.get("door")
+    inside = [s for s in services if s != "books" or not door]
+    many = "_all" if len(inside) > 1 or front and not door else ""
     accept = "".join(f'<a class="button plain" href="{e(result["invites"][s])}" rel="noreferrer">{T["accept"]}{": " + T[s + "_app"] if many else ""}</a>'
-                     for s in services)
-    if front:
+                     for s in inside if result["invites"][s])
+    if front and not door:
         accept = f'<a class="button plain" href="{e(front["invite"])}" rel="noreferrer">{T["accept"]}: {e(front["machine"].capitalize())}</a>' + accept
     show = "" if shown or not result["passwords"] else (
         f'<form method="post"><input type="hidden" name="show" value="1"><button class="plain">{T["show"]}</button><small>{T["show_text"]}</small></form>')
-    use = ""
+    get = f'<a class="button plain" href="https://tailscale.com/download" rel="noreferrer">{T["get"]}</a>'
+    use = first = ""
     for s in services:
         url = f"https://{ADDRESS[s]}.{TAILNET}"
         about = f'<small><code>{e(url)}</code><br>{T["a_" + s]}</small>' if s != "books" else ""
         known = result["passwords"].get(s) if shown and s != "requests" else None
         password = T["same"] if s == "requests" else known or ("••••••••" if s in result["passwords"] else T["expired"])
         copy = f'<button type="button" class="plain" data-copy="{e(known)}" data-done="{T["copied"]}">{T["copy_password"]}</button>' if known else ""
+        kavita = (f'<dl><dt>{T[s + "_app"]}</dt><dd>{e(url)}</dd><dt>{T["your_user"]}</dt><dd>{e(result["user"])}</dd>'
+                  f'<dt>{T["password"]}</dt><dd>{e(password)}</dd></dl>{copy}{show if len(services) == 1 else ""}')
+        if s == "books" and door:
+            invite = result["invites"][s]
+            other = (f'<details{" open" if known else ""}><summary>{T["other_app"]}</summary><p class="muted">{T["needs_tailscale"]}</p>{get if not inside else ""}'
+                     f'<a class="button plain" href="{e(invite)}" rel="noreferrer">{T["accept"]}</a>{kavita}</details>') if invite else ""
+            first = (f'<div class="card">{f"<strong>{T[s]}</strong>" if inside else ""}<small>{T["no_install"]}</small>'
+                     f'<a class="button" href="{e(door)}/#{code}" rel="noreferrer">{T["open"]}</a>{other}</div>')
+            continue
         if s == "books" and front:
             page_url = f'https://{front["machine"]}.{TAILNET}/#{code}'
             use += (f'<div class="card">{f"<strong>{T[s]}</strong>" if len(services) > 1 else ""}'
                     f'<a class="button" href="{e(page_url)}" rel="noreferrer">{T["open"]} {e(front["machine"].capitalize())}</a>'
-                    f'<details{" open" if known else ""}><summary>{T["other_app"]}</summary><dl><dt>{T[s + "_app"]}</dt><dd>{e(url)}</dd><dt>{T["your_user"]}</dt><dd>{e(result["user"])}</dd>'
-                    f'<dt>{T["password"]}</dt><dd>{e(password)}</dd></dl>{copy}{show if len(services) == 1 else ""}</details></div>')
+                    f'<details{" open" if known else ""}><summary>{T["other_app"]}</summary>{kavita}</details></div>')
             continue
-        use += (f'<div class="card">{f"<strong>{T[s]}</strong>" if many else ""}<dl><dt>{T["your_user"]}</dt><dd>{e(result["user"])}</dd>'
+        use += (f'<div class="card">{f"<strong>{T[s]}</strong>" if len(services) > 1 else ""}<dl><dt>{T["your_user"]}</dt><dd>{e(result["user"])}</dd>'
                 f'<dt>{T["password"]}</dt><dd>{e(password)}</dd></dl>{copy}{show if len(services) == 1 else ""}'
                 f'<a class="button" href="{e(url)}" rel="noreferrer">{T["open"]}</a>{about}</div>')
-    return f"""{scene(T['ready'])}<ol class="steps">
-<li><h2>{T['step1']}</h2><p class="muted">{T['step1_text']}</p><a class="button plain" href="https://tailscale.com/download" rel="noreferrer">{T['get']}</a></li>
+    if not inside:
+        return scene(T["ready"]) + first
+    return f"""{scene(T['ready'])}{first}<ol class="steps">
+<li><h2>{T['step1']}</h2><p class="muted">{T['step1_text']}</p>{get}</li>
 <li><h2>{T['step2' + many]}</h2><p class="muted">{T['step2_text' + many]}</p>{accept}</li>
 <li><h2>{T['step3']}</h2><p class="muted">{T['step3_text']}</p>{show if len(services) > 1 else ""}{use}</li></ol>"""
 

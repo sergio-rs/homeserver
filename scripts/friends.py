@@ -45,6 +45,23 @@ def books_page(env):
     return {"machine": machine, "invite": invite} if re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", machine) and invite else None
 
 
+def books_door(env):
+    """That page's address on the internet, if you have put it there: a friend needs no Tailscale for it."""
+    door = re.fullmatch(r"(https://(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*(?::(\d{1,5}))?)/?", (env.get("FRIENDS_BOOKS_DOOR") or "").strip().lower())
+    return door[1] if door and 0 < int(door[2] or 443) < 65536 else ""
+
+
+def books_way(env):
+    """What the link of a friend with books was written from: when it changes, the link is written again."""
+    door = books_door(env)
+    return {"door": door, "invite": share_link(env.get(SHARES["books"]))} if door else books_page(env)
+
+
+def offered(env):
+    """What a friend has a way into: a machine's invite, or for the books your page on the internet."""
+    return [s for s in SHARES if share_link(env.get(SHARES[s])) or s == "books" and books_door(env)]
+
+
 class Refused(RuntimeError):
     def __init__(self, text, code):
         super().__init__(text)
@@ -236,7 +253,7 @@ class Friends:
         """One friend's trouble is told and never keeps the others waiting."""
         with open(self.data / "accounts/.lock", "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            missing = [s for s in SHARES if not share_link(self.env.get(SHARES[s]))]
+            missing = [s for s in SHARES if s not in offered(self.env)]
             for folder in ("people", "results"):
                 if (self.read(folder, "setup") or {}).get("missing") != missing:
                     self.write(folder, "setup", {"missing": missing})
@@ -277,7 +294,7 @@ class Friends:
                     break
             self.settle(account, [s for s in SHARES if s in page["trusted"](taken)["services"]])
             answered = True
-        moved = account["services"].get("books", {}).get("done") and account.get("front") != books_page(self.env)
+        moved = account["services"].get("books", {}).get("done") and (account.get("front") != books_way(self.env) or account.get("shut") and "books" in offered(self.env))
         if answered or moved or any(s["done"] and not s["until"] or s["password"] and 0 < s["until"] <= self.now() for s in account["services"].values()):
             self.publish(link, account)
         if answered:
@@ -298,13 +315,20 @@ class Friends:
             service["until"] = service["until"] or int(self.now()) + SHOW_DAYS * 86400
             if service["until"] <= self.now():
                 service["password"] = None
-        result = {"state": "ready" if done else account["state"]}
-        front = account["front"] = books_page(self.env) if "books" in done else None
-        if done:
+        before, way = account.get("front") or {}, books_way(self.env) if "books" in done else None
+        # The books' page went off the internet and nothing else leads to them: the link waits, and says nothing that can't be done.
+        account["shut"] = "books" in done and "books" not in offered(self.env) and bool("door" in before or account.get("shut"))
+        account["front"] = way
+        open_ = {s: d for s, d in done.items() if s != "books" or not account["shut"]}
+        result = {"state": "ready" if open_ else "working" if done else account["state"]}
+        if open_:
+            door = books_door(self.env) if "books" in done else ""
+            invites = {s: share_link(self.env.get(SHARES[s])) for s in open_}
             result["box"] = page["seal"](link["code"], {
-                "front": front,
-                "user": account["user"], "services": list(done), "invites": {s: share_link(self.env.get(SHARES[s])) for s in done},
-                "passwords": {s: d["password"] for s, d in done.items() if d["password"]}, "until": {s: d["until"] for s, d in done.items()}})
+                "front": books_page(self.env) if "books" in open_ else None, "door": door,
+                "user": account["user"], "services": list(open_), "invites": invites,
+                "passwords": {s: d["password"] for s, d in open_.items() if d["password"] and not (s == "books" and door and not invites[s])},
+                "until": {s: d["until"] for s, d in open_.items()}})
         self.write("results", account["id"], result)
         account["shown"] = list(done)
         self.save(account)
@@ -364,7 +388,7 @@ class Friends:
         if "requests" in wanted and "films" not in wanted:
             raise RuntimeError("requests need films and series")
         for service in new:
-            if not share_link(self.env.get(SHARES[service])):
+            if service not in offered(self.env):
                 raise RuntimeError(f"{SHARES[service]} has no Tailscale invite link")
         apps = {s: self.apps[s]() for s in new}
         if {"films", "requests"} & set(new) and self.env.get("SEERR_API_KEY"):
@@ -379,6 +403,8 @@ class Friends:
             person = self.person(account)
             if service == "requests" and apps[service].taken(person):
                 raise RuntimeError(f"{account['user']} already has an account in Seerr that this didn't make: delete it there first")
+            if service == "books" and books_door(self.env):      # one they may never be shown, so it isn't the one for films
+                password = viewer["password"]()
             made = services[service] = {"done": False, "until": 0, "password": None if service == "requests" else password}
             if service == "requests":
                 made["films"] = person["films"]

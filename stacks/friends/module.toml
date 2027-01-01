@@ -44,7 +44,7 @@ label = "Tailscale's invite link for kavita"
 help = "The same for Kavita, the books and manga. Leave it empty if you don't offer that."
 link = "https://login.tailscale.com/admin/machines"
 steps = ["In the row of kavita, open the ... menu and choose Share", "Turn on Reusable link and copy the link"]
-later = "Without it, books and manga aren't offered."
+later = "Without it, books and manga aren't offered, unless FRIENDS_BOOKS_DOOR has your own page for them."
 optional = true
 
 # What ./homeserver panel shows for this module (docs/cli.md, "The status board").
