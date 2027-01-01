@@ -211,11 +211,11 @@ services:
         condition: service_healthy
     networks: [sure]
     healthcheck:
-      # Healthy while the newest bundle is under 26 hours old: one is made every day at 02:00 UTC. A
-      # container made, or a server started, in the last 26 hours may not have had its turn yet.
-      # Restarting the container changes neither, so scripts/container_watch.py, which restarts an
-      # unhealthy one, does get to tell the phone.
-      test: ["CMD-SHELL", "find /backups -path '*/.tmp-*' -prune -o -name manifest.json -mmin -1560 -print | grep -q . || find /.dockerenv -mmin -1560 | grep -q . || [ $$(cut -d. -f1 /proc/uptime) -lt 93600 ]"]
+      # Healthy with a bundle since the last 02:00 UTC, when the daily one is made; it has two hours to
+      # finish ("since" is that many minutes). A container made, or a server started, after that hasn't
+      # had its turn yet. Restarting the container changes neither, so scripts/container_watch.py, which
+      # restarts an unhealthy one, does get to tell the phone.
+      test: ["CMD-SHELL", "since=$$((($$(date +%s) - 14400) % 86400 / 60 + 121)); find /backups -path '*/.tmp-*' -prune -o -name manifest.json -mmin -$$since -print | grep -q . || find /.dockerenv -mmin -$$since | grep -q . || [ $$(cut -d. -f1 /proc/uptime) -lt $$((since * 60)) ]"]
       interval: 60s
       timeout: 10s
 

@@ -143,6 +143,31 @@ class DatabaseCopiesTests(unittest.TestCase):
         self.run_script()
         self.assertEqual(self.rows("app/data.db"), 5)
 
+    def test_a_copy_that_cannot_be_checked_keeps_the_one_before(self):
+        live = self.live / "app/data.db"
+        live.parent.mkdir(parents=True)
+
+        def write(row):
+            with contextlib.closing(sqlite3.connect(live)) as db:
+                db.create_collation("app_order", lambda a, b: (a > b) - (a < b))
+                db.execute("CREATE TABLE IF NOT EXISTS t (v TEXT COLLATE app_order)")
+                db.execute("CREATE INDEX IF NOT EXISTS i ON t (v)")
+                db.execute("INSERT INTO t VALUES (?)", (row,))
+                db.commit()
+            os.utime(live, (time.time() + row, time.time() + row))
+        write(1)
+        self.assertEqual(self.run_script(), "")
+        self.assertFalse((self.copies / "app/data.db.old").exists(), "there was none before it")
+        write(2)
+        for _ in range(2):  # the second run finds nothing new
+            self.assertEqual(self.run_script(), "")
+            self.assertEqual((self.rows("app/data.db"), self.rows("app/data.db.old")), (2, 1))
+        restored = Path(shutil.copytree(self.live, self.live.parent / "restored"))
+        said = self.restore(restored)
+        self.assertIn(f"Put back: {restored}/app/data.db\n", said)
+        self.assertIn("the one before is in ./app/data.db.old", said)
+        self.assertNotIn("Not put back", said)
+
     def test_no_room_is_told_and_nothing_is_written(self):
         self.database("app/data.db")
         self.assertIn("app/data.db: no room for a copy", self.run_script(KEEP_FREE_KB=str(2**50)))
@@ -253,6 +278,48 @@ class DatabaseCopiesTests(unittest.TestCase):
             self.assertEqual(ok(restored / name), "ok")
         self.assertEqual((restored / "app/data.db").stat().st_mode & 0o777, 0o640, "the app can still open it")
         self.assertFalse((restored / "failed.txt").exists())
+
+    def test_a_restore_on_a_full_disk_leaves_the_file_and_its_log_as_they_were(self):
+        self.database("app/data.db")
+        self.run_script()
+        restored = Path(shutil.copytree(self.live, self.live.parent / "restored"))
+        (restored / "app/data.db").write_bytes(b"the restored file")
+        (restored / "app/data.db-wal").write_bytes(b"its log")
+        with tempfile.TemporaryDirectory() as tools:
+            cat = Path(tools) / "cat"
+            cat.write_text("#!/bin/sh\nhead -c 100 \"$1\"\necho 'No space left on device' >&2\nexit 1\n")
+            cat.chmod(0o755)
+            r = subprocess.run(["sh", str(ROOT / "scripts/database-restore.sh"), str(self.copies), str(restored)], capture_output=True,
+                               text=True, env={**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"})
+        self.assertEqual(r.returncode, 1)
+        self.assertIn(f"Not put back, and left as it was: {restored}/app/data.db\n", r.stderr)
+        self.assertEqual({p.name: p.read_bytes() for p in (restored / "app").iterdir() if p.suffix != ".db-shm"},
+                         {"data.db": b"the restored file", "data.db-wal": b"its log"})
+
+    def test_a_restore_follows_no_link_out_of_the_folder(self):
+        self.database("file/data.db")
+        self.database("folder/in/data.db")
+        self.run_script()
+        outside = self.live.parent / "outside"
+        outside.mkdir()
+        (outside / "data.db").write_bytes(b"somebody else's")
+        restored = Path(shutil.copytree(self.live, self.live.parent / "restored"))
+        (restored / "file/data.db").unlink()
+        (restored / "file/data.db").symlink_to(outside / "data.db")
+        shutil.rmtree(restored / "folder/in")
+        (restored / "folder/in").symlink_to(outside)
+        self.assertIn("Skipped, its folder is a link", self.restore(restored))
+        self.assertEqual({p.name: p.read_bytes() for p in outside.iterdir()}, {"data.db": b"somebody else's"})
+        self.assertFalse((restored / "file/data.db").is_symlink())
+        self.assertEqual(ok(restored / "file/data.db"), "ok")
+
+    def test_a_missing_file_comes_back_closed_to_others(self):
+        self.database("app/data.db")
+        self.run_script()
+        restored = Path(shutil.copytree(self.live, self.live.parent / "restored"))
+        (restored / "app/data.db").unlink()
+        self.restore(restored)
+        self.assertEqual((restored / "app/data.db").stat().st_mode & 0o777, 0o600)
 
     def test_a_restore_that_put_nothing_back_fails_and_leaves_the_folder_alone(self):
         self.database("gone/data.db")

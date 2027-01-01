@@ -542,7 +542,7 @@ After=docker.service
 [Service]
 Type=oneshot
 User=$owner
-ExecStart=$repo/scripts/jellyfin-report.py
+ExecStart="$repo/scripts/jellyfin-report.py"
 EOF2
 cat > /etc/systemd/system/homeserver-jellyfin-report.timer <<'EOF2'
 [Unit]
@@ -572,7 +572,7 @@ After=docker.service
 Type=oneshot
 User=$owner
 StateDirectory=homeserver-failed
-ExecStart=$repo/scripts/service-failed.py %i
+ExecStart="$repo/scripts/service-failed.py" %i
 TimeoutStartSec=25min
 EOF2
 mkdir -p /etc/systemd/system/homeserver-.service.d
@@ -596,7 +596,7 @@ ConditionPathExists=$repo/.env
 Type=oneshot
 User=$owner
 StateDirectory=homeserver-offsite-watch
-ExecStart=$repo/scripts/offsite-backup.py watch
+ExecStart="$repo/scripts/offsite-backup.py" watch
 EOF2
 cat > /etc/systemd/system/homeserver-offsite-watch.timer <<'EOF2'
 [Unit]
@@ -624,7 +624,7 @@ After=docker.service
 Type=oneshot
 User=$owner
 StateDirectory=homeserver-backup-watch
-ExecStart=$repo/scripts/backup-watch.py watch
+ExecStart="$repo/scripts/backup-watch.py" watch
 EOF2
 cat > /etc/systemd/system/homeserver-backup-watch.timer <<'EOF2'
 [Unit]
@@ -651,7 +651,7 @@ After=docker.service
 Type=oneshot
 User=$owner
 StateDirectory=homeserver-bank-watch
-ExecStart=$repo/scripts/bank-watch.py watch
+ExecStart="$repo/scripts/bank-watch.py" watch
 EOF2
 cat > /etc/systemd/system/homeserver-bank-watch.timer <<'EOF2'
 [Unit]
@@ -679,7 +679,7 @@ After=docker.service
 [Service]
 Type=oneshot
 User=$owner
-ExecStart=$repo/scripts/music-upgrade.py sync
+ExecStart="$repo/scripts/music-upgrade.py" sync
 EOF2
 cat > /etc/systemd/system/homeserver-music-upgrade.timer <<'EOF2'
 [Unit]
@@ -719,7 +719,7 @@ After=docker.service
 [Service]
 Type=oneshot
 User=$owner
-ExecStart=$repo/scripts/music-sync.py sync
+ExecStart="$repo/scripts/music-sync.py" sync
 EOF2
 cat > /etc/systemd/system/homeserver-music-sync.timer <<'EOF2'
 [Unit]
@@ -762,7 +762,7 @@ StartLimitIntervalSec=0
 [Service]
 Type=oneshot
 User=$owner
-ExecStart=$repo/scripts/friends.py apply
+ExecStart="$repo/scripts/friends.py" apply
 EOF2
 cat > /etc/systemd/system/homeserver-friends.timer <<'EOF2'
 [Unit]
@@ -805,7 +805,7 @@ ConditionPathExists=$repo/.env
 Type=oneshot
 User=$owner
 StateDirectory=homeserver-jellyfin-alerts
-ExecStart=$repo/scripts/jellyfin-alerts.py
+ExecStart="$repo/scripts/jellyfin-alerts.py"
 EOF2
 cat > /etc/systemd/system/homeserver-jellyfin-alerts.timer <<'EOF2'
 [Unit]
@@ -834,7 +834,7 @@ After=docker.service
 Type=oneshot
 User=$owner
 StateDirectory=homeserver-jellyfin-message
-ExecStart=$repo/scripts/jellyfin-message.py deliver
+ExecStart="$repo/scripts/jellyfin-message.py" deliver
 EOF2
 cat > /etc/systemd/system/homeserver-jellyfin-message.timer <<'EOF2'
 [Unit]
@@ -862,7 +862,7 @@ After=docker.service
 Type=oneshot
 User=$owner
 StateDirectory=homeserver-mount-watch
-ExecStart=$repo/scripts/mount-watch.py
+ExecStart="$repo/scripts/mount-watch.py"
 EOF2
 cat > /etc/systemd/system/homeserver-mount-watch.timer <<'EOF2'
 [Unit]
@@ -895,7 +895,7 @@ User=$owner
 SupplementaryGroups=disk
 AmbientCapabilities=CAP_SYS_RAWIO CAP_SYS_ADMIN
 StateDirectory=homeserver-disk-health
-ExecStart=$repo/scripts/disk-health.py
+ExecStart="$repo/scripts/disk-health.py"
 EOF2
 cat > /etc/systemd/system/homeserver-disk-health.timer <<'EOF2'
 [Unit]
@@ -923,7 +923,7 @@ Type=oneshot
 User=$owner
 SupplementaryGroups=systemd-journal
 StateDirectory=homeserver-sign-in-watch
-ExecStart=$repo/scripts/sign-in-watch.py
+ExecStart="$repo/scripts/sign-in-watch.py"
 EOF2
 cat > /etc/systemd/system/homeserver-sign-in-watch.timer <<'EOF2'
 [Unit]
@@ -952,7 +952,7 @@ After=docker.service
 Type=oneshot
 User=$owner
 StateDirectory=homeserver-site-block-watch
-ExecStart=$repo/scripts/site-block-watch.py
+ExecStart="$repo/scripts/site-block-watch.py"
 EOF2
 cat > /etc/systemd/system/homeserver-site-block-watch.timer <<'EOF2'
 [Unit]
@@ -981,7 +981,7 @@ After=docker.service
 Type=oneshot
 User=$owner
 StateDirectory=homeserver-site-deploy-watch
-ExecStart=$repo/scripts/site-deploy-watch.py
+ExecStart="$repo/scripts/site-deploy-watch.py"
 EOF2
 cat > /etc/systemd/system/homeserver-site-deploy-watch.timer <<'EOF2'
 [Unit]
@@ -1011,7 +1011,7 @@ After=docker.service
 Type=oneshot
 User=$owner
 StateDirectory=homeserver-feeder-watch
-ExecStart=$repo/scripts/feeder-watch.py
+ExecStart="$repo/scripts/feeder-watch.py"
 EOF2
 cat > /etc/systemd/system/homeserver-feeder-watch.timer <<'EOF2'
 [Unit]
@@ -1041,7 +1041,7 @@ After=docker.service network-online.target
 Type=oneshot
 User=$owner
 StateDirectory=homeserver-deploy
-ExecStart=$repo/scripts/deploy.py
+ExecStart="$repo/scripts/deploy.py"
 TimeoutStartSec=30min
 EOF2
 cat > /etc/systemd/system/homeserver-deploy.timer <<'EOF2'
@@ -1070,7 +1070,7 @@ After=docker.service
 Type=oneshot
 User=$owner
 StateDirectory=homeserver-deploy
-ExecStart=$repo/scripts/docker-prune.py
+ExecStart="$repo/scripts/docker-prune.py"
 EOF2
 cat > /etc/systemd/system/homeserver-docker-prune.timer <<'EOF2'
 [Unit]
@@ -1199,7 +1199,7 @@ CollectMode=inactive-or-failed
 [Service]
 User=$owner
 WorkingDirectory=$repo
-ExecStart=$repo/homeserver --json panel --offline
+ExecStart="$repo/homeserver" --json panel --offline
 StandardInput=socket
 StandardOutput=socket
 StandardError=journal
@@ -1218,7 +1218,7 @@ Conflicts=getty@tty1.service
 DynamicUser=yes
 Environment=TERM=linux LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1
 $setfont
-ExecStart=/usr/bin/python3 $repo/homeserver panel --feed /run/homeserver-panel/feed.sock --blank $blank
+ExecStart=/usr/bin/python3 "$repo/homeserver" panel --feed /run/homeserver-panel/feed.sock --blank $blank
 StandardInput=tty
 StandardOutput=tty
 TTYPath=/dev/tty1
@@ -1229,7 +1229,7 @@ Restart=always
 RestartSec=5
 ProtectSystem=strict
 ProtectHome=tmpfs
-BindReadOnlyPaths=$repo/homeserver $repo/cli $repo/compose.yaml $repo/stacks
+BindReadOnlyPaths="$repo/homeserver" "$repo/cli" "$repo/compose.yaml" "$repo/stacks"
 PrivateTmp=yes
 NoNewPrivileges=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
