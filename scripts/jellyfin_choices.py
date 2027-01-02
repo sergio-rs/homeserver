@@ -14,8 +14,17 @@ file's track of that language, or is forgotten (Jellyfin's language preferences 
 file has none. With no clue at all it's left alone: about a third of stale picks still
 land on the right language, by the luck of the numbering. Jellyfin holds
 these picks in memory, so it is stopped while they're written (the nightly hour, nobody watching).
+
+With no pick, Jellyfin plays the first track in the person's language, and a file says only "spa" for
+both Spain's and Latin America's Spanish; which is which is in the track's title. So a file with both
+could start in the wrong one. mark() gives the tracks that name the other variant that variant's own
+code in Jellyfin's database (the file is never touched), so the household's is the only match, and a
+track picked by hand still wins. Jellyfin asks the database on every play, so it stays up. It reads the
+file's own tags again when it refreshes a title, so the mount watch does this on every run.
 """
 import collections
+import contextlib
+import re
 import sqlite3
 
 AUDIO, SUBTITLE = 0, 2  # MediaStreamInfos.StreamType
@@ -33,6 +42,45 @@ CURRENT = """select u.UserId, u.CustomDataKey, b.SeriesId, u.AudioStreamIndex, u
 from UserData u join BaseItems b on b.Id = u.ItemId
 where (u.AudioStreamIndex is not null or u.SubtitleStreamIndex is not null)
   and (u.LastPlayedDate is null or u.LastPlayedDate >= b.DateCreated)"""
+
+# What a track's title says when it is the variant. "LA" and "EU" count only after the language or the
+# channels, at the end or before a bracket ("Español LA [DTS 5.1]", "DD 5.1 LA"): titles are often file names.
+SHORT = r"|(?:espa[ñn]ol|spanish|\d\.\d|\dch) (?-i:%s)(?=$| \[)"
+SPAIN = re.compile(r"castell|castil|europ|\bspain\b|\bespa[ñn]a\b|\bspagna\b|\bes[-_]es\b" + SHORT % "EU", re.I)
+LATIN_AMERICA = re.compile(r"\blatin|\blatam\b|\b(?:es|spa)[-_]419\b|m[eé]xic|hispanoam|\bamerican spanish\b"
+                           + SHORT % "LA", re.I)
+PORTUGAL = re.compile(r"\bportugal\b|europ|\bpt[-_]pt\b", re.I)
+BRAZIL = re.compile(r"brazil|brasil|\bpt[-_]br\b", re.I)
+# Commentary and audio description: no reason to call the file's other track foreign.
+EXTRA = re.compile(r"comm?ent|audio ?descri|descriptive|visually impaired", re.I)
+# MEDIA_LANGUAGE: (its own variant's titles, the other variant's, the code the other's tracks get).
+VARIANTS = {"es": (SPAIN, LATIN_AMERICA, "es-419"), "es-419": (LATIN_AMERICA, SPAIN, "es-ES"),
+            "pt": (PORTUGAL, BRAZIL, "pt-BR"), "pt-BR": (BRAZIL, PORTUGAL, "pt-PT")}
+PLAIN = {"es-419": "spa", "es-ES": "spa", "pt-BR": "por", "pt-PT": "por"}
+
+
+def foreign(c, lang):
+    """{(item, track): code} for the audio tracks whose language must change, so that lang (a Language of
+    scripts/language.py) matches only its own variant. A file with no other track keeps the language's
+    plain code, and a track marked for settings since changed gets it back."""
+    own, other, code = VARIANTS[lang.code] if lang.dubbed and lang.code in VARIANTS else (None, None, None)
+    codes = sorted({*PLAIN, *PLAIN.values()})
+    files = collections.defaultdict(list)
+    for item, track, language, title in c.execute(
+            "select ItemId, StreamIndex, Language, Title from MediaStreamInfos where StreamType = ? "
+            f"and Language in ({', '.join('?' * len(codes))})", (AUDIO, *codes)):
+        files[item, PLAIN.get(language, language)].append((track, language, title or ""))
+    changes = {}
+    for (item, plain), found in files.items():
+        others = {track for track, _, title in found
+                  if other and plain == lang.iso3 and other.search(title) and not own.search(title)}
+        if all(track in others or EXTRA.search(title) for track, _, title in found):
+            others = set()
+        for track, language, _ in found:
+            want = code if track in others else plain
+            if language != want:
+                changes[item, track] = want
+    return changes
 
 
 def most_common(values):
@@ -97,6 +145,17 @@ def stale(db, noted=None):
     """The fixes for a Jellyfin database, read only (Jellyfin may be running)."""
     with sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=30) as c:
         return plan(c, noted)
+
+
+def mark(db, lang):
+    """Put foreign()'s codes in a Jellyfin database, which may be running; how many tracks changed."""
+    with contextlib.closing(sqlite3.connect(f"file:{db}?mode=rw", uri=True, timeout=10)) as c:
+        changes = foreign(c, lang)
+        if changes:
+            with c:
+                c.executemany("update MediaStreamInfos set Language = ? where ItemId = ? and StreamIndex = ?",
+                              [(code, item, track) for (item, track), code in changes.items()])
+    return len(changes)
 
 
 def notes(db):
