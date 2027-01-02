@@ -214,7 +214,10 @@ changes.
 - Sets the metadata language and country from `MEDIA_LANGUAGE` and `MEDIA_COUNTRY`, and the
   playback preferences: audio in your language first, subtitles in it only when the audio isn't,
   and track choices remembered per series. `MEDIA_AUDIO=original` plays the original audio with
-  subtitles instead.
+  subtitles instead. With dubbed audio, a file with both Spain's and Latin America's Spanish (or both
+  Portugueses) starts in yours within minutes of arriving, going by the tracks' titles: a timer that
+  `bootstrap` installs sees to it. The other one stays in the player's list, and a track you pick by
+  hand is remembered.
 - Turns on hardware transcoding on `QSV_DEVICE` when the machine has an Intel iGPU (Quick Sync) or
   an AMD one (VA-API), with HDR to SDR tone-mapping. Without one, Jellyfin transcodes on the CPU.
   It asks the chip which formats it decodes, and leaves the others to the CPU (AV1 on an Intel

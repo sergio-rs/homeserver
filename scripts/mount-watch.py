@@ -79,6 +79,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 containers = runpy.run_path(str(ROOT / "scripts/container_watch.py"))
 choices = runpy.run_path(str(ROOT / "scripts/jellyfin_choices.py"))
+language = runpy.run_path(str(ROOT / "scripts/language.py"))["language"]
 ntfy = runpy.run_path(str(ROOT / "scripts/ntfy.py"))
 kuma_push = runpy.run_path(str(ROOT / "scripts/kuma_push.py"))["push"]
 message, label, names, duration = ntfy["message"], ntfy["name"], ntfy["names"], ntfy["duration"]
@@ -436,6 +437,21 @@ def playing(env=None, run=subprocess.run, opener=urllib.request.urlopen):
 def jellyfin_db(env=None):
     env = env if env is not None else ntfy["load_env"]()
     return Path(env.get("APPDATA_DIR") or "/srv/appdata") / "jellyfin/config/data/jellyfin.db"
+
+
+def mark_variants(db, env, mark=choices["mark"]):
+    """A file with both Spanishes starts in the household's: see mark() in scripts/jellyfin_choices.py.
+    False when the database couldn't be written: fix_choices() waits then, or it could move a pick to a
+    track not marked yet, and it moves each pick once."""
+    if not Path(db).exists():
+        return True
+    try:
+        if marked := mark(db, language(env)):
+            print(f"jellyfin: {marked} audio tracks marked as the other variant of the language")
+    except (OSError, choices["sqlite3"].Error) as error:
+        print(f"jellyfin: audio variants not marked ({error})")
+        return False
+    return True
 
 
 def fix_choices(db, done, noted, now, watching=playing, run=subprocess.run, find=None, write=None, read=None,
@@ -973,7 +989,9 @@ def main():
         for batch in containers["restart_order"](names, after):
             if batch:
                 subprocess.run(["docker", "restart", *batch], capture_output=True, timeout=300)
-    choice_alerts, picked, noted = fix_choices(jellyfin_db(), picked, noted, now)
+    choice_alerts = []
+    if mark_variants(jellyfin_db(), env):
+        choice_alerts, picked, noted = fix_choices(jellyfin_db(), picked, noted, now)
     for alert in alerts + container_alerts + choice_alerts:
         try:
             notify(alert)

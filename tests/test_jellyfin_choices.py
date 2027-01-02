@@ -1,3 +1,5 @@
+import contextlib
+import io
 import runpy
 import sqlite3
 import subprocess
@@ -14,7 +16,7 @@ create table BaseItems (Id text primary key, Type text, SeriesId text, DateCreat
 create table UserData (ItemId text, UserId text, CustomDataKey text, AudioStreamIndex integer,
   SubtitleStreamIndex integer, LastPlayedDate text, primary key (ItemId, UserId, CustomDataKey));
 create table MediaStreamInfos (ItemId text, StreamIndex integer, StreamType integer, Language text,
-  IsForced integer);
+  IsForced integer, Title text);
 """
 AUDIO, SUB = 0, 2
 
@@ -28,8 +30,9 @@ class Library:
 
     def item(self, id, added, series=None, streams=()):
         self.c.execute("insert into BaseItems values (?, ?, ?, ?)", (id, "Episode" if series else "Movie", series, added))
-        self.c.executemany("insert into MediaStreamInfos values (?, ?, ?, ?, ?)",
-                           [(id, n, kind, lang, forced) for n, (kind, lang, forced) in enumerate(streams)])
+        self.c.executemany("insert into MediaStreamInfos values (?, ?, ?, ?, ?, ?)",
+                           [(id, n, kind, lang, forced, *(title or [None]))
+                            for n, (kind, lang, forced, *title) in enumerate(streams)])
 
     def pick(self, item, audio, subs, played, user="u1", key=None):
         self.c.execute("insert into UserData values (?, ?, ?, ?, ?, ?)", (item, user, key or item, audio, subs, played))
@@ -125,6 +128,105 @@ class ChoicesTests(unittest.TestCase):
         self.lib.pick("e1", 1, 4, "2026-10-02 10:00:00", key="a")
         self.lib.pick("e2", 1, -1, "2026-10-04 10:00:00", key="b")  # stale: not noted
         self.assertEqual(choices["notes"](self.lib.db), {"u1|a": ["jpn", "spa"]})
+
+
+class VariantTests(unittest.TestCase):
+    """A file with both Spanishes, each only "spa": the household's must be the only match."""
+    def setUp(self):
+        self.lib = Library()
+        self.addCleanup(self.lib.tmp.cleanup)
+
+    def film(self, *titles, lang="spa", id="film"):
+        self.lib.item(id, "2026-10-18 15:19:43", streams=(VIDEO, *((AUDIO, lang, 0, t) for t in titles)))
+        self.lib.c.commit()
+
+    def mark(self, **env):
+        return choices["mark"](self.lib.db, watch["language"](env or {"MEDIA_LANGUAGE": "es"}))
+
+    def audio(self, id="film"):
+        return [r[0] for r in self.lib.c.execute("select Language from MediaStreamInfos where ItemId = ? and "
+                                                 "StreamType = 0 order by StreamIndex", (id,))]
+
+    def test_latino_gets_its_own_code_beside_castilian(self):
+        for n, titles in enumerate((("Spanish 2.0 (Latin American)", "Spanish 2.0 (Spain)"), ("Latin American", "European"),
+                                    ("Español (Latinoamericano)", "Español"), ("[Español (Latam)] [Funimation]", None),
+                                    ("American Spanish 2.0", "Castilian Spanish 2.0"), ("BTM DD 5.1 LA", "BTM DD 1CH EU"),
+                                    ("Español LA [DTS 5.1] [Redoblaje]", "Castellano"),
+                                    ("Spagnolo (America Latina)", "Spagnolo (Spagna)"),
+                                    ("Espanol LA", "Español (Europa)"), ("Spanish (es-419)", "Spanish (es_ES)"))):
+            with self.subTest(titles):
+                self.film(*titles, id=f"f{n}")
+                self.mark()
+                self.assertEqual(self.audio(f"f{n}"), ["es-419", "spa"])
+                if titles[1] not in (None, "Español"):  # Said in the title, so Latin America's home marks it too.
+                    self.mark(MEDIA_LANGUAGE="es-419")
+                    self.assertEqual(self.audio(f"f{n}"), ["spa", "es-ES"])
+
+    def test_a_file_without_the_households_keeps_its_language(self):
+        for n, titles in enumerate((("Latino", "Latino (Alt)"), ("Latino", "Comentarios"), ("Castellano", "Español"),
+                                    ("Viva.LA.Vida.1080p", "Español"), ("Temporada 1 LA CASA", "Español"),
+                                    ("Show 2024 LA [1080p]", "Español"), ("Show [HDTV][Cap.419]", "Español"),
+                                    ("Español (Edición Platino)", "Español"), ("Castellano / Latino", "Castellano"),
+                                    ("Spanish (Latin America)", "Spanish - Audio Description"),
+                                    ("Español (Latinoamérica)", "Español (Audiodescripción)"),
+                                    (None, None))):
+            with self.subTest(titles):
+                self.film(*titles, id=f"f{n}")
+                self.assertEqual(self.mark(), 0)
+
+    def test_a_second_night_finds_nothing(self):
+        self.film("Latino", "Castellano")
+        self.assertEqual(self.mark(), 1)
+        self.assertEqual(self.mark(), 0)
+
+    def test_other_homes(self):
+        self.film("Castellano", "Latino")
+        self.film("Brazilian Portuguese", "Portuguese", lang="por", id="pt")
+        self.assertEqual(self.mark(MEDIA_LANGUAGE="en"), 0)
+        self.assertEqual(self.mark(MEDIA_LANGUAGE="es", MEDIA_AUDIO="original"), 0)
+        self.mark(MEDIA_LANGUAGE="es-419")
+        self.assertEqual(self.audio(), ["es-ES", "spa"])
+        self.mark(MEDIA_LANGUAGE="pt")
+        self.assertEqual(self.audio("pt"), ["pt-BR", "por"])
+        self.mark(MEDIA_LANGUAGE="pt-BR")
+        self.assertEqual(self.audio("pt"), ["por", "por"])  # "Portuguese" alone may be either.
+
+    def test_brazils_home(self):
+        self.film("Portuguese (Portugal)", "Portuguese (Brazil)", lang="por")
+        self.mark(MEDIA_LANGUAGE="pt-BR")
+        self.assertEqual(self.audio(), ["pt-PT", "por"])
+
+    def test_a_home_that_changes_variant(self):
+        self.film("Latino", "Castellano")
+        self.mark()
+        self.mark(MEDIA_LANGUAGE="es-419")
+        self.assertEqual(self.audio(), ["spa", "es-ES"])
+        for env in ({"MEDIA_LANGUAGE": "es", "MEDIA_AUDIO": "original"}, {"MEDIA_LANGUAGE": "en"}, {"MEDIA_LANGUAGE": "pt"}):
+            with self.subTest(env):
+                self.mark()
+                self.assertEqual(self.audio(), ["es-419", "spa"])
+                self.mark(**env)
+                self.assertEqual(self.audio(), ["spa", "spa"])
+
+    def test_a_swapped_files_pick_lands_on_the_households(self):
+        """The pick was Spanish; the new file's first Spanish track is the Latin American one."""
+        self.film("Latino", "Castellano")
+        self.lib.pick("film", 1, None, "2026-10-01 10:00:00", key="k")
+        self.mark()
+        self.assertEqual(choices["stale"](self.lib.db, {"u1|k": ["spa", None]}), [("film", "u1", "k", 2, None)])
+
+    def test_the_watch_says_what_it_marked_and_outlives_a_busy_database(self):
+        self.film("Latino", "Castellano")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            watch["mark_variants"](self.lib.db, {"MEDIA_LANGUAGE": "es"})
+            watch["mark_variants"](self.lib.db, {"MEDIA_LANGUAGE": "es"})
+        self.assertEqual(out.getvalue(), "jellyfin: 1 audio tracks marked as the other variant of the language\n")
+        def busy(db, lang):
+            raise sqlite3.OperationalError("database is locked")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertFalse(watch["mark_variants"](self.lib.db, {}, mark=busy))
+            self.assertTrue(watch["mark_variants"](Path(self.lib.tmp.name) / "none.db", {}))
+        self.assertEqual(out.getvalue(), "jellyfin: audio variants not marked (database is locked)\n")
 
 
 class NightlyFixTests(unittest.TestCase):
