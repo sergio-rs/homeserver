@@ -217,6 +217,8 @@ changes.
   subtitles instead.
 - Turns on hardware transcoding on `QSV_DEVICE` when the machine has an Intel iGPU (Quick Sync) or
   an AMD one (VA-API), with HDR to SDR tone-mapping. Without one, Jellyfin transcodes on the CPU.
+  It asks the chip which formats it decodes, and leaves the others to the CPU (AV1 on an Intel
+  older than the 11th generation). Run again, it turns off any format the chip lacks.
 
 Two optional steps, each of which restarts Jellyfin once (about a minute without playback):
 

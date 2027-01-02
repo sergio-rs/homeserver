@@ -10,9 +10,11 @@ import getpass
 import os
 import hashlib
 import json
+import re
 import runpy
 import secrets
 import string
+import subprocess
 import sys
 import time
 import urllib.error
@@ -90,33 +92,69 @@ def playback_prefs(lang):
     }
 
 
+# What vainfo calls each format Jellyfin can leave to the graphics chip, and the switches for its deeper colours.
+CODECS = {"h264": "H264High", "hevc": "HEVCMain", "mpeg2video": "MPEG2Main", "vc1": "VC1Advanced",
+          "vp8": "VP8Version0_3", "vp9": "VP9Profile0", "av1": "AV1Profile0"}
+DEPTHS = {"EnableDecodingColorDepth10Hevc": ("HEVCMain10",), "EnableDecodingColorDepth10Vp9": ("VP9Profile2",),
+          "EnableDecodingColorDepth10HevcRext": ("HEVCMain422_10", "HEVCMain444", "HEVCMain444_10"),
+          "EnableDecodingColorDepth12HevcRext": ("HEVCMain12", "HEVCMain422_12", "HEVCMain444_12")}
+# For a chip that doesn't answer: what nearly every chip since about 2018 decodes.
+COMMON = {"HardwareDecodingCodecs": ["h264", "hevc", "vp9"], "EnableDecodingColorDepth10Hevc": True,
+          "EnableDecodingColorDepth10Vp9": True, "EnableDecodingColorDepth10HevcRext": False,
+          "EnableDecodingColorDepth12HevcRext": False}
+
+
+def decodes(device):
+    """Jellyfin's settings for the formats this graphics chip decodes, asked of the chip from Jellyfin's
+    container. A format it lacks must be off: Jellyfin doesn't fall back to the CPU by itself, so the video
+    fails (AV1 on an Intel older than the 11th generation). Nothing when the chip doesn't answer."""
+    if not os.path.exists(device):
+        return {}
+    asked = subprocess.run(["docker", "exec", "jellyfin", "/usr/lib/jellyfin-ffmpeg/vainfo", "--display", "drm",
+                            "--device", device], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    can = set(re.findall(r"VAProfile(\w+)\s*:\s*VAEntrypointVLD", asked.stdout))
+    if not can:
+        return {}
+    return {"HardwareDecodingCodecs": [codec for codec, profile in CODECS.items() if profile in can]} | {
+        switch: can.issuperset(profiles) for switch, profiles in DEPTHS.items()}
+
+
 def transcoding(env, drm="/sys/class/drm"):
     """Jellyfin's hardware transcoding settings for the graphics chip in QSV_DEVICE: Quick Sync on Intel,
     VA-API on AMD, both with HDR tone-mapping. Nothing without the device, so Jellyfin converts on the CPU."""
     device = env.get("QSV_DEVICE", "")
     if not os.path.exists(device):
         return {}
+    chip = decodes(device)
+    if not chip:
+        print("Jellyfin: the graphics chip didn't say which formats it decodes, so only the common ones use it. Check\n"
+              f"  docker exec jellyfin /usr/lib/jellyfin-ffmpeg/vainfo --display drm --device {device}", file=sys.stderr)
     shared = {
         "VaapiDevice": device,
         "EnableHardwareEncoding": True,
-        "EnableDecodingColorDepth10Hevc": True,
-        "EnableDecodingColorDepth10Vp9": True,
         "EnableTonemapping": True,
         "EnableThrottling": True,
         "EnableSegmentDeletion": True,
-    }
+    } | (chip or COMMON)
     if amd_gpu(device, drm):
-        # What a Radeon's video engine decodes; it has no MPEG-2 or VC-1, which stay on the CPU.
-        return shared | {"HardwareAccelerationType": "vaapi", "HardwareDecodingCodecs": ["h264", "hevc", "vp9", "av1"]}
+        return shared | {"HardwareAccelerationType": "vaapi"}
     return shared | {
         "HardwareAccelerationType": "qsv",
         "QsvDevice": device,
         "EnableIntelLowPowerH264HwEncoder": True,
         "EnableIntelLowPowerHevcHwEncoder": True,
-        "HardwareDecodingCodecs": ["h264", "hevc", "mpeg2video", "vc1", "vp8", "vp9", "av1"],
-        "EnableDecodingColorDepth10HevcRext": True,
-        "EnableDecodingColorDepth12HevcRext": True,
     }
+
+
+def beyond_chip(saved, chip):
+    """The saved settings that ask the chip for a format it can't decode, put right; chip is what decodes()
+    says. A format the owner turned off stays off."""
+    if saved.get("HardwareAccelerationType") not in ("qsv", "vaapi") or not chip:
+        return {}
+    codecs = saved.get("HardwareDecodingCodecs") or []
+    kept = [codec for codec in codecs if codec in chip["HardwareDecodingCodecs"]]
+    return ({"HardwareDecodingCodecs": kept} if kept != codecs else {}) | {
+        switch: False for switch in DEPTHS if saved.get(switch) and not chip[switch]}
 
 
 def moved_chip(saved, wanted):
@@ -130,7 +168,8 @@ def moved_chip(saved, wanted):
 
 
 def follow_chip(base, env):
-    """Point a Jellyfin that is already set up at this machine's graphics chip, if it is still on another's."""
+    """Point a Jellyfin that is already set up at this machine's graphics chip, if it is still on another's,
+    and ask that chip only for what it decodes."""
     if not env.get("JELLYFIN_API_KEY"):
         return
     h = {"Authorization": f'MediaBrowser Token="{env["JELLYFIN_API_KEY"]}"'}
@@ -139,6 +178,9 @@ def follow_chip(base, env):
     if moved_chip(enc, wanted):
         request("POST", f"{base}/System/Configuration/encoding", enc | wanted, h)
         print(f"Jellyfin: transcoding now uses this machine's graphics chip ({wanted['HardwareAccelerationType']}).")
+    elif fixed := beyond_chip(enc, decodes(env.get("QSV_DEVICE", ""))):
+        request("POST", f"{base}/System/Configuration/encoding", enc | fixed, h)
+        print("Jellyfin: the formats this machine's graphics chip can't decode now convert on the CPU.")
 
 
 def jellyfin(env):
